@@ -1,0 +1,51 @@
+# 滤镜别名归一表（S2-8）
+# 结构：channels.<规范通道名> = 该通道的别名列表。
+# 读取 FITS FILTER 头后按本表归一到规范名；表中未收录的滤镜保留大写原名，
+# 缺失/空 FILTER 一律归 UNKNOWN。新增设备写法只需在此追加，不改代码。
+version: 1
+
+channels:
+  L:
+    - L
+    - LUM
+    - LUMINANCE
+    - 亮度
+  R:
+    - R
+    - RED
+    - 红
+  G:
+    - G
+    - GREEN
+    - 绿
+  B:
+    - B
+    - BLUE
+    - 蓝
+  HA:
+    - HA
+    - H-A
+    - H-ALPHA
+    - Hα
+    - 氢α
+  OIII:
+    - OIII
+    - O3
+    - O-III
+    - OIII-
+    - 氧III
+  SII:
+    - SII
+    - S2
+    - S-II
+    - SII-
+  LP:
+    - LP
+    - LP-
+    - L-P
+    - 光害
+    - LIGHT POLLUTION
+  UNKNOWN:
+    - UNKNOWN
+    - NONE
+    - N/A

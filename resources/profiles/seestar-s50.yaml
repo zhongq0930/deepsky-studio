@@ -1,0 +1,25 @@
+# Seestar S50 设备画像（《开发方案》6.2 / 10.4）
+# 差异全在数据，代码零硬编码。光学/传感器参数以官方规格为准，可增删机型。
+id: seestar-s50
+display_name: ZWO Seestar S50
+mount_type: ALTAZ          # 经纬仪（Alt-Az），有场旋
+sensor_type: OSC           # 彩色一体化传感器
+focal_length_mm: 250
+aperture_mm: 50            # f/5
+pixel_size_um: 2.9         # IMX462
+res_x: 1920
+res_y: 1080
+bit_depth: 16
+# Seestar S50 无广角端
+wide_focal_mm: null
+wide_res_x: null
+wide_res_y: null
+# 校准能力：机内已做暗场，无平场 → 走软件平场/背景建模
+can_darks: false
+can_flats: false
+can_bias: false
+internal_dark: true
+needs_software_flat: true
+max_sub_exposure_s: 60
+# Siril SPCC 内置传感器预设（《开发方案》10.4 已验证）
+siril_sensor_preset: "ZWO Seestar S50"

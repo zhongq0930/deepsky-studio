@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 构建产物
+dist/
+build/
+*.spec
+
+# DeepSky Studio 运行数据（数据根可配置，默认在仓库内）
+.deepsky-studio/
+*.db
+*.db-wal
+*.db-shm
+
+# 星历下载产物（随包资源除外时按需拉取）
+resources/ephemeris/*.bsp

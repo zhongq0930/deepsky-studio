@@ -1,0 +1,52 @@
+# 动态曝光规则表（兜底基准，见《开发方案》5.3 / 16.1 第 5 项）
+#
+# 模型： ideal_h = base_hours_by_type × device_factor × bortle_factor × sb_factor
+#   device_factor = (reference_aperture_mm / 设备口径_mm)^2      集光力（口径越大越快）
+#   bortle_factor = 查表（光害越重，达同一 SNR 需越久）
+#   sb_factor     = 表面亮度修正（越暗越久；未知则 1.0）
+#
+# 这是"没有 AI 也能跑"的离线兜底。数值为公开经验初版，用户后续用真实成片校准。
+# 禁止把设备/星表名写死进代码——差异全在本数据表。
+
+reference:
+  aperture_mm: 50.0        # 参考集光口径（Seestar S50 级，50mm）
+  bortle: 4                # 参考光害
+  surface_brightness: 22.0 # 参考表面亮度（mag/arcsec^2）
+
+# 按目标类型的基准积分小时数（在参考条件下）
+base_hours_by_type:
+  星系: 4.0
+  球状星团: 1.5
+  疏散星团: 1.0
+  发射星云: 2.0
+  弥漫星云: 2.0
+  反射星云: 3.0
+  行星状星云: 2.5
+  超新星遗迹: 3.0
+  暗星云: 3.0
+  星云: 2.0
+  default: 3.0
+
+# 光害因子（Bortle → 倍率）
+bortle_factor:
+  "1": 0.60
+  "2": 0.70
+  "3": 0.85
+  "4": 1.00
+  "5": 1.30
+  "6": 1.70
+  "7": 2.20
+  "8": 3.00
+  "9": 4.00
+
+# 表面亮度修正：每暗 1 mag/arcsec^2，积分时间乘以 (1 + sb_k)
+surface_brightness:
+  enabled: true
+  sb_k: 0.25          # 线性系数
+  min_factor: 0.6
+  max_factor: 3.0
+
+# 最终裁剪到合理区间（小时）
+clamp:
+  min_h: 0.5
+  max_h: 20.0

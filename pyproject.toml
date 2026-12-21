@@ -1,0 +1,39 @@
+[project]
+name = "deepsky-studio"
+version = "0.1.0"
+description = "DeepSky Studio — 深空摄影素材管理与巡星计划一体化工具"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "DeepSky Studio" }]
+
+# 第一期只保留可离线运行的核心依赖。
+# astropy 仅用于真实 FITS 帧读取，放到 imaging extra，避免首装过重。
+dependencies = [
+    "numpy>=1.26",
+    "PyYAML>=6.0",
+    "skyfield>=1.49",
+    "skyfield-data>=5.0",
+    "tzdata>=2024.1",
+]
+
+[project.optional-dependencies]
+imaging = [
+    "astropy>=6.0",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+deepsky = "deepsky_studio.cli.main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/deepsky_studio"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
