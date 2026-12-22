@@ -13,6 +13,7 @@ from ..adapters.catalog import BuiltinCsvCatalog
 from ..adapters.imaging import FilterAliasNormalizer, FrameReader
 from ..data import Database
 from ..data.repositories import (
+    ArtifactRepo,
     CatalogRepo,
     ChannelRepo,
     DeviceRepo,
@@ -27,12 +28,16 @@ from ..domain.astro import AstroEngine
 from ..domain.exposure import ExposureModel
 from ..domain.planning import Scheduler
 from ..services import (
+    ArtifactService,
     CatalogService,
     ChannelService,
     ExposureService,
     ImportService,
+    PlanExportService,
     PlanLifecycleService,
     PlanningService,
+    ReshootService,
+    SlotWritebackService,
 )
 from .ephemeris import load_ephemeris
 from .paths import default_resources
@@ -53,6 +58,7 @@ class Container:
     frame_repo: FrameRepo
     channel_repo: ChannelRepo
     settings_repo: SettingsRepo
+    artifact_repo: ArtifactRepo
     astro: AstroEngine
     exposure_model: ExposureModel
     exposure_service: ExposureService
@@ -62,6 +68,10 @@ class Container:
     planning_service: PlanningService
     plan_lifecycle_service: PlanLifecycleService
     import_service: ImportService
+    plan_export_service: PlanExportService
+    slot_writeback_service: SlotWritebackService
+    reshoot_service: ReshootService
+    artifact_service: ArtifactService
 
     def catalog_provider(self, catalog_id: str) -> BuiltinCsvCatalog:
         csv_path = self.resources_dir / "catalogs" / f"{catalog_id}.csv"
@@ -87,6 +97,7 @@ def build_container(db_path: str | Path, resources_dir: str | Path | None = None
     frame_repo = FrameRepo(db)
     channel_repo = ChannelRepo(db)
     settings_repo = SettingsRepo(db)
+    artifact_repo = ArtifactRepo(db)
 
     ts, eph = load_ephemeris(ephemeris_dir)
     astro = AstroEngine(ts, eph)
@@ -112,7 +123,12 @@ def build_container(db_path: str | Path, resources_dir: str | Path | None = None
     frame_reader = FrameReader(filter_normalizer=normalizer)
     import_service = ImportService(frame_reader, session_repo, frame_repo,
                                    target_repo, channel_repo=channel_repo,
-                                   catalog_repo=catalog_repo)
+                                   catalog_repo=catalog_repo, plan_repo=plan_repo)
+
+    plan_export_service = PlanExportService(plan_repo, target_repo)
+    slot_writeback_service = SlotWritebackService(plan_repo, frame_repo)
+    reshoot_service = ReshootService(channel_repo, target_repo)
+    artifact_service = ArtifactService(artifact_repo, target_repo)
 
     return Container(
         db=db, resources_dir=resources,
@@ -120,8 +136,13 @@ def build_container(db_path: str | Path, resources_dir: str | Path | None = None
         device_repo=device_repo, plan_repo=plan_repo,
         session_repo=session_repo, frame_repo=frame_repo,
         channel_repo=channel_repo, settings_repo=settings_repo,
+        artifact_repo=artifact_repo,
         astro=astro, exposure_model=exposure_model, exposure_service=exposure_service,
         scheduler=scheduler, catalog_service=catalog_service,
         channel_service=channel_service, planning_service=planning_service,
         plan_lifecycle_service=lifecycle_service, import_service=import_service,
+        plan_export_service=plan_export_service,
+        slot_writeback_service=slot_writeback_service,
+        reshoot_service=reshoot_service,
+        artifact_service=artifact_service,
     )

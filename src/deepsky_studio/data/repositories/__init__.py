@@ -130,6 +130,10 @@ class TargetRepo:
         with self._db.transaction() as conn:
             conn.execute("UPDATE target SET plan_state=? WHERE id=?", (plan_state, target_id))
 
+    def set_review_state(self, target_id: int, review_state: str) -> None:
+        with self._db.transaction() as conn:
+            conn.execute("UPDATE target SET review_state=? WHERE id=?", (review_state, target_id))
+
     def set_ideal(self, target_id: int, ideal_h: float, source: str) -> None:
         with self._db.transaction() as conn:
             conn.execute(
@@ -449,6 +453,38 @@ class PlanRepo:
         ).fetchone()
         return dict(row) if row else None
 
+    def active_nights_for(self, device_id: str, night_date: str | None = None) -> list[dict]:
+        sql = "SELECT * FROM plan_night WHERE device_profile_id=? AND is_active=1"
+        params: list = [device_id]
+        if night_date:
+            sql += " AND night_date=?"
+            params.append(night_date)
+        sql += " ORDER BY night_date"
+        return [dict(r) for r in self._db.conn.execute(sql, params).fetchall()]
+
+    def slots_for_night(self, night_id: int) -> list[dict]:
+        rows = self._db.conn.execute(
+            "SELECT * FROM plan_slot WHERE plan_night_id=? ORDER BY start_utc", (night_id,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_slot_status(self, slot_id: int, status: str) -> None:
+        with self._db.transaction() as conn:
+            conn.execute("UPDATE plan_slot SET status=? WHERE id=?", (status, slot_id))
+
+    def find_planned_slot(self, device_id: str, night_date: str, target_id: int,
+                          filter_name: str | None) -> dict | None:
+        row = self._db.conn.execute(
+            """SELECT ps.* FROM plan_slot ps
+               JOIN plan_night pn ON pn.id=ps.plan_night_id
+               WHERE pn.device_profile_id=? AND pn.night_date=? AND pn.is_active=1
+                 AND ps.target_id=? AND ps.status='PLANNED'
+                 AND COALESCE(ps.filter,'UNKNOWN')=COALESCE(?,'UNKNOWN')
+               ORDER BY ps.start_utc LIMIT 1""",
+            (device_id, night_date, target_id, filter_name),
+        ).fetchone()
+        return dict(row) if row else None
+
 
 class SessionRepo:
     def __init__(self, db):
@@ -509,6 +545,11 @@ class SessionRepo:
 
     def get(self, session_id: int):
         return self._db.conn.execute("SELECT * FROM session WHERE id=?", (session_id,)).fetchone()
+
+    def set_plan_slot(self, session_id: int, slot_id: int) -> None:
+        """导入自动匹配：把实际 session 关联到计划槽。"""
+        with self._db.transaction() as conn:
+            conn.execute("UPDATE session SET plan_slot_id=? WHERE id=?", (slot_id, session_id))
 
     def get_by_source_dir(self, source_dir: str):
         row = self._db.conn.execute(
@@ -622,6 +663,19 @@ class FrameRepo:
         row = self._db.conn.execute("SELECT * FROM frame WHERE id=?", (frame_id,)).fetchone()
         return dict(row) if row else None
 
+    def accepted_minutes(self, device_id: str, night_date: str) -> list[dict]:
+        """某机身某夜按 目标×滤镜 汇总通过帧的有效分钟数（回写用）。"""
+        rows = self._db.conn.execute(
+            """SELECT s.target_id AS target_id, COALESCE(s.filter,'UNKNOWN') AS filter,
+                      SUM(f.exposure_s)/60.0 AS minutes
+               FROM frame f JOIN session s ON s.id=f.session_id
+               WHERE f.role='LIGHT' AND f.qc_status='ACCEPTED'
+                 AND s.device_profile_id=? AND s.night_date=?
+               GROUP BY s.target_id, COALESCE(s.filter,'UNKNOWN')""",
+            (device_id, night_date),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
 
 class ChannelRepo:
     """目标×通道进度（0006）。通道进度只认通过外部筛片的 LIGHT 帧。"""
@@ -720,3 +774,58 @@ class SettingsRepo:
                    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
                 (key, json.dumps(value, ensure_ascii=False), _utcnow()),
             )
+
+
+class ArtifactRepo:
+    """后期成品血缘与验收记录（第四期；表结构见 0001）。"""
+
+    def __init__(self, db):
+        self._db = db
+
+    def register(self, target_id: int, kind: str, file_path: str | None = None,
+                 parent_artifact_id: int | None = None, file_format: str | None = None,
+                 notes: str | None = None) -> int:
+        """登记成品；同目标同类型的新成品成为 current，旧版保留血缘。"""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE artifact SET is_current=0 WHERE target_id=? AND kind=?",
+                (target_id, kind),
+            )
+            cur = conn.execute(
+                """INSERT INTO artifact(target_id, kind, file_path, file_format,
+                     parent_artifact_id, created_at, is_current, notes)
+                   VALUES (?,?,?,?,?,?,1,?)""",
+                (target_id, kind, file_path, file_format, parent_artifact_id,
+                 _utcnow(), notes),
+            )
+            return int(cur.lastrowid)
+
+    def get(self, artifact_id: int) -> dict | None:
+        row = self._db.conn.execute(
+            "SELECT * FROM artifact WHERE id=?", (artifact_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list(self, target_id: int | None = None) -> list[dict]:
+        sql = """SELECT a.*, t.designation FROM artifact a
+                 LEFT JOIN target t ON t.id=a.target_id"""
+        params: list = []
+        if target_id is not None:
+            sql += " WHERE a.target_id=?"
+            params.append(target_id)
+        sql += " ORDER BY a.id"
+        return [dict(r) for r in self._db.conn.execute(sql, params).fetchall()]
+
+    def record_acceptance(self, artifact_id: int, target_id: int, decision: str,
+                          reject_reason: str | None = None, trigger_reshoot: bool = False,
+                          deficit_min: float = 0.0, notes: str | None = None) -> int:
+        with self._db.transaction() as conn:
+            cur = conn.execute(
+                """INSERT INTO acceptance(artifact_id, target_id, decision, reject_reason,
+                     trigger_reshoot, reshoot_deficit_min, reviewed_at, notes)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (artifact_id, target_id, decision, reject_reason,
+                 int(trigger_reshoot), float(deficit_min), _utcnow(), notes),
+            )
+            return int(cur.lastrowid)
+

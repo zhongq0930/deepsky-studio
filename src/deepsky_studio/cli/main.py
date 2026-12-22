@@ -11,6 +11,12 @@
   deepsky group                 目标×机身×滤镜×曝光×gain×bin 分组落盘
   deepsky pi                    WBPP 批次账本（默认 dry-run，--run 执行，--retry-failed 重试）
   deepsky mosaic                panels / inventory / solve / manifest / check（三断言）
+
+第四期：
+  deepsky plan --export DIR    计划版本化导出 CSV/JSON/PNG
+  deepsky writeback            实际拍摄量回写 slot（DONE/PARTIAL/MISSED）
+  deepsky reshoot              补拍清单（可 --apply 标记需补拍）
+  deepsky artifact             成品 register / accept / reject / list
 """
 from __future__ import annotations
 
@@ -187,6 +193,9 @@ def cmd_plan(args) -> int:
             nights=nights,
             persist=args.apply,
         )
+        exported = (container.plan_export_service.export(
+                        args.device, args.export, tuple(args.formats))
+                    if getattr(args, "export", None) else None)
     finally:
         container.db.close()
 
@@ -210,6 +219,11 @@ def cmd_plan(args) -> int:
                   f"{frame_warning}")
     if not args.apply:
         print("\n未写入计划；确认后加 --apply 重跑。")
+    if exported:
+        print("\n已导出：")
+        for key in ("csv", "json", "png"):
+            if key in exported:
+                print(f"  [{key}] {exported[key]}")
     return 0
 
 
@@ -500,6 +514,106 @@ def cmd_mosaic(args) -> int:
         return 1
 
 
+# --- 第四期：writeback / reshoot / artifact ---
+def cmd_writeback(args) -> int:
+    roots, container = _build_container(args)
+    try:
+        if args.date:
+            counts = container.slot_writeback_service.writeback_night(args.device, args.date)
+        else:
+            counts = container.slot_writeback_service.writeback_device(args.device)
+    finally:
+        container.db.close()
+
+    if args.json:
+        print(json.dumps({"device": args.device, "date": args.date, "counts": counts},
+                         ensure_ascii=False, indent=2))
+    else:
+        print(f"数据根: {roots.root}")
+        scope = args.date or "全部活跃计划夜"
+        print(f"回写机身 {args.device}（{scope}）："
+              f"DONE {counts['DONE']}  PARTIAL {counts['PARTIAL']}  MISSED {counts['MISSED']}")
+    return 0
+
+
+_REshoot_CSV = ("target_id", "designation", "channel", "ideal_h", "accumulated_h",
+                "deficit_h", "gap_minutes", "last_shot_date")
+
+
+def cmd_reshoot(args) -> int:
+    roots, container = _build_container(args)
+    try:
+        rows = container.reshoot_service.suggest(min_gap_min=args.min_gap)
+        changed = container.reshoot_service.apply(rows) if args.apply else []
+    finally:
+        container.db.close()
+
+    if args.json:
+        print(json.dumps({"rows": rows, "marked": changed}, ensure_ascii=False, indent=2))
+        return 0
+    if args.csv:
+        out = Path(args.csv)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "w", newline="", encoding="utf-8-sig") as handle:
+            writer = csv.DictWriter(handle, fieldnames=_REshoot_CSV, extrasaction="ignore")
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+        print(f"已导出 {len(rows)} 条补拍建议：{out}")
+        return 0
+
+    print(f"数据根: {roots.root}")
+    if not rows:
+        print("无补拍需求（或先执行 deepsky import）。")
+        return 0
+    print(f"{'目标':<10} {'通道':<8} {'理想h':>7} {'已积累h':>8} {'缺口min':>8}  最后拍摄")
+    for row in rows:
+        print(f"{row['designation']:<10} {row['channel']:<8} "
+              f"{row['ideal_h']:>7.2f} {row['accumulated_h']:>8.2f} "
+              f"{row['gap_minutes']:>8.0f}  {row['last_shot_date'] or '-'}")
+    if changed:
+        print(f"已标记需补拍：{', '.join(str(x) for x in changed)}")
+    elif not args.apply:
+        print("\n未改计划状态；确认后加 --apply。")
+    return 0
+
+
+def cmd_artifact(args) -> int:
+    roots, container = _build_container(args)
+    try:
+        service = container.artifact_service
+        if args.action == "register":
+            artifact_id = service.register(
+                args.target, args.kind, args.file, args.parent, args.notes)
+            payload = {"artifact_id": artifact_id, "target_id": args.target, "kind": args.kind}
+        elif args.action == "accept":
+            payload = service.accept(args.id, args.notes)
+        elif args.action == "reject":
+            payload = service.reject(args.id, args.reason,
+                                     trigger_reshoot=not args.no_reshoot,
+                                     deficit_min=args.deficit_min, notes=args.notes)
+        else:
+            payload = {"artifacts": service.list(args.target)}
+    except ValueError as exc:
+        print(f"操作失败：{exc}", file=sys.stderr)
+        return 1
+    finally:
+        container.db.close()
+
+    if args.json or args.action != "list":
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    rows = payload["artifacts"]
+    if not rows:
+        print("暂无成品记录。")
+        return 0
+    print(f"{'id':>4} {'目标':<10} {'类型':<14} {'current':<8} 文件")
+    for row in rows:
+        print(f"{row['id']:>4} {row.get('designation') or row['target_id']:<10} "
+              f"{row['kind']:<14} {bool(row['is_current'])!s:<8} {row['file_path'] or '-'}")
+    return 0
+
+
 def _num(value, digits: int) -> str:
     if value is None:
         return "-"
@@ -544,6 +658,9 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--alt-max", type=float, default=85.0)
     plan.add_argument("--moon-sep-min", type=float, default=30.0)
     plan.add_argument("--min-exposure", type=float, default=30.0)
+    plan.add_argument("--export", default=None, help="导出目录（写 CSV/JSON/PNG）")
+    plan.add_argument("--formats", nargs="+", choices=("csv", "json", "png"),
+                      default=["csv", "json", "png"], help="导出格式")
     _add_site_args(plan)
     plan.set_defaults(func=cmd_plan)
 
@@ -606,6 +723,46 @@ def build_parser() -> argparse.ArgumentParser:
     mosaic.add_argument("--solver", default="astap", help="求解器可执行文件名（solve 阶段写计划用）")
     mosaic.add_argument("--json", action="store_true", help="以 JSON 输出")
     mosaic.set_defaults(func=cmd_mosaic)
+
+    writeback = sub.add_parser("writeback", parents=[common],
+                               help="实际拍摄量回写计划槽（DONE/PARTIAL/MISSED）")
+    writeback.add_argument("--device", default="seestar-s50")
+    writeback.add_argument("--date", default=None, help="只回写某夜 YYYY-MM-DD（缺省全部活跃夜）")
+    writeback.add_argument("--json", action="store_true", help="以 JSON 输出")
+    writeback.set_defaults(func=cmd_writeback)
+
+    reshoot = sub.add_parser("reshoot", parents=[common], help="补拍清单（可标记需补拍）")
+    reshoot.add_argument("--min-gap", type=float, default=30.0, help="缺口阈值（分钟）")
+    reshoot.add_argument("--apply", action="store_true", help="把目标标记为需补拍")
+    reshoot.add_argument("--csv", default=None, help="导出 CSV 路径")
+    reshoot.add_argument("--json", action="store_true", help="以 JSON 输出")
+    reshoot.set_defaults(func=cmd_reshoot)
+
+    artifact = sub.add_parser("artifact", parents=[common], help="成品登记与验收")
+    artifact_sub = artifact.add_subparsers(dest="action", required=True)
+    art_reg = artifact_sub.add_parser("register", parents=[common])
+    art_reg.add_argument("--target", type=int, required=True)
+    art_reg.add_argument("--kind", required=True,
+                         help="STACK_LINEAR / STRETCHED / FINAL / PREVIEW")
+    art_reg.add_argument("--file", default=None)
+    art_reg.add_argument("--parent", type=int, default=None)
+    art_reg.add_argument("--notes", default=None)
+    art_reg.add_argument("--json", action="store_true")
+    art_acc = artifact_sub.add_parser("accept", parents=[common])
+    art_acc.add_argument("--id", type=int, required=True)
+    art_acc.add_argument("--notes", default=None)
+    art_acc.add_argument("--json", action="store_true")
+    art_rej = artifact_sub.add_parser("reject", parents=[common])
+    art_rej.add_argument("--id", type=int, required=True)
+    art_rej.add_argument("--reason", required=True)
+    art_rej.add_argument("--deficit-min", type=float, default=0.0)
+    art_rej.add_argument("--no-reshoot", action="store_true")
+    art_rej.add_argument("--notes", default=None)
+    art_rej.add_argument("--json", action="store_true")
+    art_list = artifact_sub.add_parser("list", parents=[common])
+    art_list.add_argument("--target", type=int, default=None)
+    art_list.add_argument("--json", action="store_true")
+    artifact.set_defaults(func=cmd_artifact)
 
     return parser
 

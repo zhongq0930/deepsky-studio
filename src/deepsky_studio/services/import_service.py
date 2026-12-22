@@ -58,7 +58,8 @@ class ImportService:
                  frame_repo: FrameRepo, target_repo: TargetRepo,
                  channel_repo: ChannelRepo | None = None,
                  catalog_repo: CatalogRepo | None = None,
-                 timezone: str | None = None):
+                 timezone: str | None = None,
+                 plan_repo=None):
         self._reader = frame_reader
         self._sessions = session_repo
         self._frames = frame_repo
@@ -66,6 +67,7 @@ class ImportService:
         self._channels = channel_repo
         self._catalogs = catalog_repo
         self._timezone = timezone
+        self._plans = plan_repo
 
     def import_tree(self, source_dir: str | Path, device_id: str,
                     site_id: int | None = None,
@@ -162,10 +164,11 @@ class ImportService:
 
         note = self._session_note(manifest, unlisted)
         for session_id in sorted(touched_sessions):
-            self._refresh_session(session_id, note)
+            effective_h = self._refresh_session(session_id, note)
             row = self._sessions.get(session_id)
             if row and row["target_id"] is not None:
                 touched_targets.add(int(row["target_id"]))
+                self._match_plan_slot(row, effective_h)
 
         for target_id in sorted(touched_targets):
             self._refresh_target(target_id)
@@ -191,6 +194,24 @@ class ImportService:
         if row and row["target_id"] is not None:
             self._refresh_target(int(row["target_id"]))
         return effective_h
+
+    def _match_plan_slot(self, session_row, effective_h: float) -> None:
+        """导入自动匹配计划槽：同机身×夜×目标×滤镜的活跃 PLANNED 槽。"""
+        if self._plans is None:
+            return
+        night = session_row["night_date"]
+        device = session_row["device_profile_id"]
+        if not night or not device or session_row["target_id"] is None:
+            return
+        slot = self._plans.find_planned_slot(
+            device, night, int(session_row["target_id"]), session_row["filter"])
+        if slot is None:
+            return
+        self._sessions.set_plan_slot(int(session_row["id"]), int(slot["id"]))
+        planned = float(slot["planned_exposure_min"] or 0.0)
+        minutes = float(effective_h) * 60.0
+        status = "DONE" if planned > 0 and minutes >= planned * 0.95 else "PARTIAL"
+        self._plans.set_slot_status(int(slot["id"]), status)
 
     # --- 内部 ---
     def _scan(self, root: Path, recursive: bool) -> list[Path]:

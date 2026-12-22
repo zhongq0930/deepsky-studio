@@ -7,6 +7,7 @@ from .ops import (
     read_jsonl,
     sha256_file,
     unique_path,
+    write_bytes,
     write_json,
     write_text,
 )
@@ -20,6 +21,7 @@ __all__ = [
     "read_jsonl",
     "sha256_file",
     "unique_path",
+    "write_bytes",
     "write_json",
     "write_text",
 ]
