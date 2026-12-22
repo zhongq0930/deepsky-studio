@@ -1,0 +1,126 @@
+# 使用手册
+
+## 安装
+
+```bash
+uv venv .venv --python 3.13
+uv pip install -e ".[imaging]"       # CLI + FITS 读取
+uv pip install -e ".[imaging,gui]"   # 另加桌面界面
+```
+
+数据根默认 `.deepsky-studio`；也可用 `--data-root DIR` 或 `DEEPSKY_DATA_ROOT`。
+
+## 一、检查环境
+
+```bash
+deepsky verify          # 建目录树 + 迁移 + 检查 resources
+deepsky verify --json   # 机器可读
+```
+
+## 二、整理素材（会移动文件）
+
+```bash
+deepsky organize --dir D:\Seestar            # 只出计划（dry-run）
+deepsky organize --dir D:\Seestar --yes      # 确认执行，写 logs/organize-*.jsonl
+deepsky organize --undo data/logs/organize-20261222-181500.jsonl
+```
+
+落位规则：`targets/<目标>/sessions/<夜>_<机身>/<原文件名>`。
+目标/夜/机身来自 FITS 头（`OBJECT`/`DATE-OBS`/`INSTRUME`），`--device` 可强制覆盖。
+同名不同尺寸不会覆盖，列在「冲突」里。
+
+## 三、分组
+
+```bash
+deepsky group --dir data/targets --device seestar-s50
+deepsky group --dir data/targets --dry-run
+deepsky group --dir data/targets --verdict 筛片结果.csv   # 外部筛片清单
+```
+
+产物：`deliver/grouped/<目标>/<机身>/<滤镜>_<曝光>s_g<gain>_bin<bin>/`
+（`manifest.json`、`approved/`、`flagged/`、`screen.log`）。
+默认硬链接，跨盘或文件系统不支持时自动复制；同组尺寸不一致整组拒绝。
+
+## 四、WBPP 批次
+
+参数全部在 `resources/pi/wbpp_defaults.yaml`：
+
+```yaml
+devices:
+  seestar-s50:
+    executable: PixInsight
+    arguments: ["-r={output_dir}/wbpp.js", "--filter={filter}"]
+    output_dir: "{data_root}/deliver/pi/{device}/{target}/{group}"
+    expected_outputs: ["{output_dir}/master/masterLight_BIN-{binning}_WCS_{filter}.xisf"]
+```
+
+```bash
+deepsky pi                    # dry-run：列出命令与输出目录
+deepsky pi --run              # 真正执行
+deepsky pi --run --retry-failed
+```
+
+账本：`deliver/pi/<机身>/ledger.json`。预期输出缺失即判 FAILED；
+型号隔离断言失败会直接报错，不会跑出串型号的批次。
+
+## 五、马赛克
+
+```bash
+deepsky mosaic panels    --dir ./mosaic
+deepsky mosaic inventory --dir ./mosaic
+deepsky mosaic manifest  --dir ./mosaic
+deepsky mosaic check     --dir ./mosaic
+deepsky mosaic solve     --dir ./mosaic    # 只写 solve_plan.txt，不执行求解
+```
+
+三断言：同目标、面板号 1..N 连续不重复、所有帧尺寸一致。
+
+## 六、计划与导出
+
+```bash
+deepsky plan --week 2026-12-14                 # dry-run
+deepsky plan --week 2026-12-14 --apply         # 落库（版本 +1）
+deepsky plan --week 2026-12-14 --apply --export data/deliver/plans
+```
+
+`--export` 产出 `plan_<机身>.csv / .json / .png`（PNG 为甘特图，状态着色）。
+
+## 七、回写与补拍
+
+```bash
+deepsky import --dir data/targets --device seestar-s50   # 导入会自动匹配 slot
+deepsky writeback --device seestar-s50 --date 2026-12-19
+deepsky reshoot                 # 补拍清单
+deepsky reshoot --apply         # 标记需补拍
+deepsky reshoot --csv 补拍.csv
+```
+
+slot 判定：0 分钟 → MISSED；≥ 计划 95% → DONE；其余 → PARTIAL。
+
+## 八、成品验收
+
+```bash
+deepsky artifact register --target 1 --kind FINAL --file out/final.tif
+deepsky artifact accept --id 1
+deepsky artifact reject --id 1 --reason 星点拖尾 --deficit-min 45
+deepsky artifact list --target 1
+```
+
+## 九、桌面界面
+
+```bash
+deepsky-gui --data-root ./data
+# 或 python -m deepsky_studio.gui
+```
+
+五个标签页：计划、进度通道、素材库、补拍清单、配置；首次运行弹向导（站点、设备、星表）。
+无显示环境可用 `QT_QPA_PLATFORM=offscreen` 做冒烟。
+
+## 十、打包（Windows）
+
+```bat
+packaging\build_windows.bat
+```
+
+产物 `dist\deepsky-studio\deepsky.exe`，整目录拷走即可离线运行；
+离线星历见 `resources/ephemeris/README.md`。

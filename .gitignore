@@ -12,6 +12,7 @@ htmlcov/
 dist/
 build/
 *.spec
+!packaging/*.spec
 
 # DeepSky Studio 运行数据（数据根可配置，默认在仓库内）
 .deepsky-studio/
