@@ -1,13 +1,22 @@
 """分组键与分组体检（纯函数，零 IO）。
 
 分组维度：目标 × 机身 × 滤镜 × 曝光 × gain × binning。
-同组内尺寸必须完全一致；不一致整组拒绝（不缩放、不猜测）。
+第七期：`--by-night` 时把 night 追加为组键与路径层级；默认 night 只作为
+manifest 的逐帧列，不拆组。同组内尺寸必须完全一致；不一致整组拒绝。
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from ..model.scan import ScannedFrame
+
+_BAD_NAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+
+
+def _safe_night(value: str) -> str:
+    cleaned = _BAD_NAME_CHARS.sub("_", str(value or "")).strip(" .")
+    return cleaned or "UNKNOWN_NIGHT"
 
 
 def _fmt_exposure(value: float) -> str:
@@ -36,6 +45,7 @@ class GroupKey:
     exposure_s: float
     gain: float | None
     binning: int | None
+    night: str = ""                    # 仅 --by-night 时非空
 
     @property
     def slug(self) -> str:
@@ -44,7 +54,10 @@ class GroupKey:
 
     @property
     def rel_dir(self) -> str:
-        return f"{self.target}/{self.device}/{self.slug}"
+        base = f"{self.target}/{self.device}"
+        if self.night:
+            base = f"{base}/{_safe_night(self.night)}"
+        return f"{base}/{self.slug}"
 
     def as_dict(self) -> dict:
         return {
@@ -54,11 +67,13 @@ class GroupKey:
             "exposure_s": self.exposure_s,
             "gain": self.gain,
             "binning": self.binning,
+            "night": self.night,
             "slug": self.slug,
+            "by_night": bool(self.night),
         }
 
 
-def group_key(frame: ScannedFrame) -> GroupKey:
+def group_key(frame: ScannedFrame, by_night: bool = False) -> GroupKey:
     return GroupKey(
         target=frame.target or "UNKNOWN",
         device=frame.device or "unknown-device",
@@ -66,6 +81,7 @@ def group_key(frame: ScannedFrame) -> GroupKey:
         exposure_s=round(float(frame.exposure_s or 0.0), 3),
         gain=None if frame.gain is None else round(float(frame.gain), 3),
         binning=None if frame.binning is None else int(frame.binning),
+        night=(frame.night or "UNKNOWN_NIGHT") if by_night else "",
     )
 
 
@@ -76,6 +92,7 @@ class GroupFrame:
     frame: ScannedFrame
     accepted: bool = True
     reason: str | None = None
+    screening: str = "UNSCREENED"      # ACCEPTED / SCREENED / REJECTED / UNSCREENED
 
 
 @dataclass(frozen=True)
@@ -128,10 +145,11 @@ def assert_uniform_dimensions(key: GroupKey, frames: list[GroupFrame]) -> tuple[
     return next(iter(sizes))
 
 
-def build_groups(entries: list[GroupFrame]) -> dict[GroupKey, list[GroupFrame]]:
+def build_groups(entries: list[GroupFrame],
+                 by_night: bool = False) -> dict[GroupKey, list[GroupFrame]]:
     groups: dict[GroupKey, list[GroupFrame]] = {}
     for entry in entries:
-        groups.setdefault(group_key(entry.frame), []).append(entry)
+        groups.setdefault(group_key(entry.frame, by_night=by_night), []).append(entry)
     for frames in groups.values():
         frames.sort(key=lambda e: str(e.frame.path))
     return dict(sorted(groups.items(), key=lambda kv: kv[0].rel_dir))

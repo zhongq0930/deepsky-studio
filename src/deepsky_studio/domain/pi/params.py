@@ -72,6 +72,7 @@ class PiCommand:
     output_dir: Path
     device_root: Path
     expected_outputs: tuple[Path, ...]
+    device_roots: tuple[Path, ...] = ()
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -158,7 +159,11 @@ def format_template(template: str, context: dict, where: str = "模板") -> str:
 def build_command(params: PiParams, group: PiGroup, data_root: str | Path) -> PiCommand:
     profile = params.profile(group.device)
     data_root_path = Path(data_root)
-    device_root = data_root_path / "deliver" / "pi" / group.device
+    # 第七期：批次账本留在 deliver/pi，master 允许直接写 stacks/<机身>（由 archive 归档）。
+    device_roots = (
+        data_root_path / "deliver" / "pi" / group.device,
+        data_root_path / "stacks" / group.device,
+    )
     raw_output = format_template(profile.output_dir, _context(group, data_root_path, ""),
                                  f"devices.{group.device}.output_dir")
     output_dir = Path(raw_output)
@@ -175,8 +180,8 @@ def build_command(params: PiParams, group: PiGroup, data_root: str | Path) -> Pi
     )
     return PiCommand(
         device=group.device, target=group.target, group=group.group,
-        argv=argv, output_dir=output_dir, device_root=device_root,
-        expected_outputs=expected,
+        argv=argv, output_dir=output_dir, device_root=device_roots[0],
+        device_roots=device_roots, expected_outputs=expected,
     )
 
 
@@ -189,11 +194,14 @@ def assert_model_isolation(commands: list[PiCommand], params: PiParams) -> None:
             problems.append(f"{cmd.target}/{cmd.group}: 未定义机身 {cmd.device}")
             continue
         try:
-            cmd.output_dir.relative_to(cmd.device_root)
-        except ValueError:
-            problems.append(
-                f"{cmd.target}/{cmd.group}: 输出目录 {cmd.output_dir} 不在机身根 {cmd.device_root} 下"
-            )
+            roots = cmd.device_roots or (cmd.device_root,)
+            if not any(_is_within(cmd.output_dir, root) for root in roots):
+                problems.append(
+                    f"{cmd.target}/{cmd.group}: 输出目录 {cmd.output_dir} 不在机身根 "
+                    f"{' 或 '.join(str(r) for r in roots)} 下"
+                )
+        except OSError:
+            problems.append(f"{cmd.target}/{cmd.group}: 无法解析输出目录 {cmd.output_dir}")
         for output in cmd.expected_outputs:
             try:
                 output.relative_to(cmd.output_dir)
@@ -209,6 +217,14 @@ def assert_model_isolation(commands: list[PiCommand], params: PiParams) -> None:
                 )
     if problems:
         raise ParamError("型号隔离断言失败：\n- " + "\n- ".join(problems))
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except (ValueError, OSError):
+        return False
 
 
 def build_commands(params: PiParams, groups: list[PiGroup],

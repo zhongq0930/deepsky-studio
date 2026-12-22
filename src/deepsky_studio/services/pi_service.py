@@ -31,6 +31,37 @@ def subprocess_runner(argv: tuple[str, ...], timeout: float) -> int:
     return int(result.returncode)
 
 
+def group_manifests(root: str | Path) -> list[tuple[Path, dict]]:
+    """deliver/grouped 下的 (组目录, manifest.json 内容)，按路径排序。"""
+    base = Path(root)
+    if not base.exists():
+        return []
+    found: list[tuple[Path, dict]] = []
+    for manifest_path in sorted(base.glob("*/*/*/manifest.json")) + \
+            sorted(base.glob("*/*/*/*/manifest.json")):
+        found.append((manifest_path.parent, read_json(manifest_path)))
+    return found
+
+
+def discover_groups(root: str | Path, device: str | None = None) -> list[PiGroup]:
+    groups: list[PiGroup] = []
+    for group_dir, data in group_manifests(root):
+        group_device = str(data.get("device") or group_dir.parents[0].name)
+        if device and group_device != device:
+            continue
+        groups.append(PiGroup(
+            target=str(data.get("target") or group_dir.parents[1].name),
+            device=group_device,
+            group=str(data.get("slug") or group_dir.name),
+            filter=str(data.get("filter") or "UNKNOWN"),
+            binning=data.get("binning"),
+            gain=data.get("gain"),
+            exposure_s=float(data.get("exposure_s") or 0.0),
+            frames=int(data.get("total_frames") or 0),
+        ))
+    return groups
+
+
 @dataclass
 class PiRunReport:
     dry_run: bool
@@ -63,23 +94,7 @@ class PiService:
     def groups(self, grouped_root: str | Path | None = None,
                device: str | None = None) -> list[PiGroup]:
         root = Path(grouped_root) if grouped_root else self._roots.grouped
-        groups: list[PiGroup] = []
-        for manifest_path in sorted(root.glob("*/*/*/manifest.json")):
-            data = read_json(manifest_path)
-            group_device = str(data.get("device") or manifest_path.parents[1].name)
-            if device and group_device != device:
-                continue
-            groups.append(PiGroup(
-                target=str(data.get("target") or manifest_path.parents[2].name),
-                device=group_device,
-                group=str(data.get("slug") or manifest_path.parent.name),
-                filter=str(data.get("filter") or "UNKNOWN"),
-                binning=data.get("binning"),
-                gain=data.get("gain"),
-                exposure_s=float(data.get("exposure_s") or 0.0),
-                frames=int(data.get("total_frames") or 0),
-            ))
-        return groups
+        return discover_groups(root, device=device)
 
     def ledger_path(self, device: str) -> Path:
         return self._roots.pi / device / "ledger.json"
@@ -89,7 +104,7 @@ class PiService:
         groups = self.groups(grouped_root=grouped_root, device=device)
         if not groups:
             return {}
-        commands = build_commands(self._params, groups, self._roots.root)
+        commands = build_commands(self._params, groups, self._roots.workspace_root)
         by_device: dict[str, Ledger] = {}
         for command in commands:
             path = self.ledger_path(command.device)

@@ -1,0 +1,88 @@
+# SubframeSelector 批量筛片参数（第七期数据契约）
+#
+# ── 待实机验证 ──────────────────────────────────────────────────────────────
+# 1) PJSR API：SubframeSelector 进程的类名、参数键、measurements 字段名随
+#    PixInsight 版本变化，本文件里的 pjscr_template 只是模板骨架，必须在你的
+#    PixInsight 实机上核对后再用；Python 侧不写死任何 PJSR 参数名。
+# 2) PI CLI 开关：executable 与 arguments 需要按本机安装路径与版本确认。
+# 3) 若你用的是别的筛片脚本，用 `deepsky pi-subframe --script 你的脚本.js`
+#    覆盖模板即可，生成的 run_subframe.bat 会调用你的脚本。
+#
+# 占位符：{script} {group_dir} {csv_path} {target} {device} {group}
+#         {filter} {exposure_s} {frames} {gain} {binning}
+schema_version: 1
+
+script_name: subframe.js
+batch_name: run_subframe.bat
+output_csv: subframe.csv
+timeout_s: 3600
+
+# 批量模式（deepsky pi-subframe --all）：一条命令处理全部组，每组输出 subframe.csv。
+batch_script_name: subframe_all.js
+batch_batch_name: run_subframe_all.bat
+batch_timeout_s: 21600
+
+executable: PixInsight
+arguments:
+  # 待实机验证：PI 命令行加载脚本的开关（不同版本可能不同）
+  - "-r={script}"
+
+pjscr_template: |
+  // ============================================================
+  // 待实机验证：本文件由 deepsky pi-subframe 依据 subframe_defaults.yaml 生成。
+  // SubframeSelector 的 PJSR API 与参数键随 PixInsight 版本变化，
+  // 运行前请在实机核对下列接口与字段名。
+  // 组：{target}/{device}/{group}  滤镜：{filter}  曝光：{exposure_s}s  帧数：{frames}
+  // ============================================================
+
+  #define OUTPUT_CSV "{csv_path}"
+  #define GROUP_DIR "{group_dir}"
+
+  function main() {
+     // 待实机验证：读取 deepsky group 生成的 approved.txt（每行一个原始帧路径）
+     var listFile = GROUP_DIR + "/approved.txt";
+     var frames = File.readLines( listFile );
+
+     // 待实机验证：SubframeSelector 进程实例及参数键名
+     var sfs = new SubframeSelectorProcess();
+     // sfs.measurements = [...];      // 待实机验证
+     // sfs.approvalExpression = "";   // 待实机验证
+     // sfs.outputFile = OUTPUT_CSV;   // 待实机验证
+
+     Console.writeln( "待实机验证：SubframeSelector 批量入口，共 " + frames.length + " 帧" );
+     Console.writeln( "CSV 输出：" + OUTPUT_CSV );
+  }
+
+  main();
+
+batch_template: |
+  // ============================================================
+  // 待实机验证：批量筛片脚本（deepsky pi-subframe --all 生成）。
+  // 一次循环处理全部组，每组输出自己的 subframe.csv，无需逐组点击。
+  // SubframeSelector 的 PJSR API 与参数键请按本机 PixInsight 版本核对。
+  // 组数：{group_count}
+  // ============================================================
+
+  var DEEPSKY_GROUPS = {groups_json};
+
+  function processGroup( group ) {
+     // 待实机验证：读取该组 approved.txt（由 deepsky group 生成）
+     var frames = File.readLines( group.group_dir + "/approved.txt" );
+
+     // 待实机验证：SubframeSelector 进程实例、参数键与 CSV 输出接口
+     var sfs = new SubframeSelectorProcess();
+     // sfs.measurements = [...];      // 待实机验证
+     // sfs.approvalExpression = "";   // 待实机验证
+     // sfs.outputFile = group.csv;    // 待实机验证
+
+     Console.writeln( "组 " + group.target + "/" + group.group
+                    + "：待实机验证批量入口，共 " + frames.length + " 帧 → " + group.csv );
+  }
+
+  function main() {
+     for ( var i = 0; i < DEEPSKY_GROUPS.length; ++i ) {
+        processGroup( DEEPSKY_GROUPS[i] );
+     }
+  }
+
+  main();

@@ -17,6 +17,12 @@
   deepsky writeback            实际拍摄量回写 slot（DONE/PARTIAL/MISSED）
   deepsky reshoot              补拍清单（可 --apply 标记需补拍）
   deepsky artifact             成品 register / accept / reject / list
+
+第七期（vault/workspace 双根）：
+  deepsky cull                 读 PI/AstroStack 报告回写判定；--delete-rejected 默认 dry-run
+  deepsky pi-subframe --all    批量 SubframeSelector：一次扫描所有组并调用 PI
+  deepsky archive              workspace 副本与 master 归档回 vault（默认 dry-run）
+  deepsky clean --workspace    清理 workspace/deliver
 """
 from __future__ import annotations
 
@@ -38,6 +44,7 @@ _REQUIRED_RESOURCES = (
     "rule_tables/exposure_rules.yaml",
     "rules/filter_alias.yaml",
     "pi/wbpp_defaults.yaml",
+    "pi/subframe_defaults.yaml",
 )
 
 _CSV_COLUMNS = (
@@ -65,6 +72,9 @@ def _schema_report(db: Database) -> tuple[list[tuple[str, bool]], int]:
         ("frame.binning", "binning" in columns("frame")),
         ("frame.target_id", "target_id" in columns("frame")),
         ("frame.panel", "panel" in columns("frame")),
+        ("frame.vault_path", "vault_path" in columns("frame")),
+        ("frame.workspace_path", "workspace_path" in columns("frame")),
+        ("frame.storage_state", "storage_state" in columns("frame")),
         ("plan_slot.filter", "filter" in columns("plan_slot")),
         ("session.night_date", "night_date" in columns("session")),
     ]
@@ -72,7 +82,7 @@ def _schema_report(db: Database) -> tuple[list[tuple[str, bool]], int]:
 
 
 def cmd_verify(args) -> int:
-    roots = DataRoots.resolve(args.data_root)
+    roots = _roots(args)
     created = roots.ensure()
 
     resources_dir = Path(args.resources) if args.resources else default_resources()
@@ -94,6 +104,8 @@ def cmd_verify(args) -> int:
             "version": __version__,
             "python": sys.version.split()[0],
             "data_root": str(roots.root),
+            "vault_root": str(roots.vault_root),
+            "workspace_root": str(roots.workspace_root),
             "database": str(roots.library_db),
             "schema_version": version,
             "applied_migrations": applied,
@@ -106,6 +118,8 @@ def cmd_verify(args) -> int:
         print(f"DeepSky Studio {__version__} · verify")
         print(f"Python: {sys.version.split()[0]}")
         print(f"数据根: {roots.root}")
+        print(f"vault: {roots.vault_root}")
+        print(f"workspace: {roots.workspace_root}")
         print(f"数据库: {roots.library_db}")
         if applied:
             print(f"本次应用迁移: {', '.join(f'{v:04d}' for v in applied)}")
@@ -122,11 +136,21 @@ def cmd_verify(args) -> int:
 
 
 # --- 公共装配 ---
+def _roots(args) -> DataRoots:
+    """双根解析：vault（云同步）+ workspace（本地临时），缺省都回落到 data-root。"""
+    return DataRoots.resolve(
+        getattr(args, "data_root", None),
+        vault_root=getattr(args, "vault_root", None),
+        workspace_root=getattr(args, "workspace_root", None),
+    )
+
+
 def _build_container(args):
-    roots = DataRoots.resolve(args.data_root)
+    roots = _roots(args)
     roots.ensure()
     from ..app.composition import build_container
-    return roots, build_container(roots.library_db, resources_dir=args.resources)
+    return roots, build_container(roots.library_db, resources_dir=args.resources,
+                                  roots=roots)
 
 
 def _seed(container, args) -> int:
@@ -305,11 +329,12 @@ def _scanner(args):
 def cmd_organize(args) -> int:
     from ..services.organize_service import OrganizeService
 
-    roots = DataRoots.resolve(args.data_root)
+    roots = _roots(args)
     roots.ensure()
-    service = OrganizeService(_scanner(args), roots)
+    scanner = _scanner(args)
 
     if args.undo:
+        service = OrganizeService(scanner, roots)
         report = service.undo(args.undo)
         print(f"回滚 {args.undo}")
         print(f"恢复 {report.restored} 个文件；缺失 {report.missing}；目标已占用 {report.conflicts}")
@@ -317,8 +342,13 @@ def cmd_organize(args) -> int:
             print(f"  [失败] {source}: {error}", file=sys.stderr)
         return 0 if report.ok else 1
 
+    source = Path(args.dir)
+    if args.in_place or args.index_only:
+        return _organize_index(args, roots, scanner, source)
+
+    service = OrganizeService(scanner, roots)
     try:
-        plan = service.plan(args.dir, recursive=not args.no_recursive)
+        plan = service.plan(source, recursive=not args.no_recursive)
     except (FileNotFoundError, RuntimeError) as exc:
         print(f"扫描失败：{exc}", file=sys.stderr)
         return 1
@@ -327,7 +357,8 @@ def cmd_organize(args) -> int:
         print(json.dumps(plan.as_dict(), ensure_ascii=False, indent=2))
     else:
         print(f"数据根: {roots.root}")
-        print(f"扫描: {args.dir}")
+        print(f"vault: {roots.vault_root}")
+        print(f"扫描: {source}")
         counts = plan.counts()
         print(f"计划移动 {counts['move']}；重复 {counts['duplicate']}；"
               f"冲突 {counts['conflict']}；跳过 {counts['skipped']}")
@@ -339,24 +370,112 @@ def cmd_organize(args) -> int:
             print(f"  [冲突] {action.source.name}: {reason}")
 
     if not args.yes:
-        print("\nDRY-RUN：未移动任何文件；确认后加 --yes 执行。")
+        print("\nDRY-RUN：未移动任何文件；确认后加 --yes 执行（落位只在 vault 内）。")
         return 0
 
     report = service.apply(plan)
     print(f"\n已移动 {report.moved} 个文件；日志: {report.journal}")
     if report.conflicts:
         print(f"因目标已占用跳过 {report.conflicts} 个")
-    for source, error in report.errors:
-        print(f"  [失败] {source}: {error}", file=sys.stderr)
+    for source_path, error in report.errors:
+        print(f"  [失败] {source_path}: {error}", file=sys.stderr)
     print(f"回滚命令: deepsky organize --undo {report.journal}")
     return 0 if report.ok else 1
+
+
+def _organize_index(args, roots, scanner, source: Path) -> int:
+    """--in-place / --index-only：只入库，不动文件。"""
+    from ..services.organize_service import OrganizeService
+
+    if args.in_place and not roots.under_vault(source):
+        print(f"--in-place 要求素材已在 vault 内：{source}", file=sys.stderr)
+        return 1
+    try:
+        total = scanner.scan_tree(source, recursive=not args.no_recursive)
+    except (FileNotFoundError, RuntimeError) as exc:
+        print(f"扫描失败：{exc}", file=sys.stderr)
+        return 1
+    mode = "in-place（素材留在 vault 内）" if args.in_place else "index-only（只入库）"
+    if not args.yes:
+        print(f"数据根: {roots.root}")
+        print(f"vault: {roots.vault_root}")
+        print(f"扫描: {source}  扫描帧 {len(total)}  模式: {mode}")
+        print("\nDRY-RUN：未写数据库；确认后加 --yes 入库。")
+        return 0
+
+    roots, container = _build_container(args)
+    try:
+        device = args.device or "seestar-s50"
+        site_id = _ensure_device(container, device, args.profile)
+        service = OrganizeService(scanner, roots, indexer=container.import_service)
+        report = service.index(source, device=device, site_id=site_id, timezone=args.tz,
+                               recursive=not args.no_recursive)
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+        container.db.close()
+        print(f"入库失败：{exc}", file=sys.stderr)
+        return 1
+    container.db.close()
+
+    print(f"数据根: {roots.root}")
+    print(f"vault: {roots.vault_root}")
+    print(f"模式: {mode}  设备: {device}")
+    print(f"扫描 {report.scanned} 帧；新入库 {report.new_frames}；重复跳过 {report.duplicate_frames}")
+    print(f"session: {'、'.join(str(x) for x in report.session_ids) or '无'}")
+    print(f"目标: {'、'.join(str(x) for x in report.target_ids) or '无'}")
+    print(f"备注: {report.note}")
+    return 0
+
+
+def _ensure_device(container, device: str, profile_path: str | None = None) -> int:
+    """确保设备画像已播种（index 模式需要 session 的设备外键）。"""
+    if container.device_repo.get(device) is not None:
+        return 1
+    from ..app.bootstrap import SiteSpec, seed_device, seed_site
+
+    site_id = seed_site(container, SiteSpec(), site_id=1)
+    profile = (Path(profile_path) if profile_path
+               else container.resources_dir / "profiles" / f"{device}.yaml")
+    seed_device(container, profile, site_id)
+    return site_id
+
+
+def _frame_status_lookup(roots):
+    """按路径查 DB 筛片结论；库不存在时返回 (None, None)。"""
+    if not roots.library_db.is_file():
+        return None, None
+    from ..data import Database
+    from ..data.repositories import FrameRepo
+
+    db = Database(roots.library_db)
+    db.migrate()
+    index: dict[str, tuple[str, str | None]] = {}
+    for row in FrameRepo(db).all_frames():
+        status = str(row.get("storage_state") or "VAULT")
+        value = ("DELETED", None) if status == "DELETED" else (
+            row["qc_status"], row.get("reject_reason"))
+        for key in ("vault_path", "workspace_path", "file_path"):
+            raw = row.get(key)
+            if not raw:
+                continue
+            index.setdefault(str(raw).replace("\\", "/").lower(), value)
+            index.setdefault(Path(raw).name.lower(), value)
+
+    def lookup(path):
+        p = Path(path)
+        for key in (str(p).replace("\\", "/").lower(), p.name.lower()):
+            hit = index.get(key)
+            if hit is not None:
+                return hit
+        return (None, None)
+
+    return lookup, db
 
 
 def cmd_group(args) -> int:
     from ..adapters.verdict import VerdictManifest
     from ..services.group_service import GroupService
 
-    roots = DataRoots.resolve(args.data_root)
+    roots = _roots(args)
     roots.ensure()
     source = Path(args.dir) if args.dir else roots.targets
     verdict = None
@@ -367,13 +486,20 @@ def cmd_group(args) -> int:
             print(f"筛片清单读取失败：{exc}", file=sys.stderr)
             return 1
 
+    lookup, db = (None, None) if verdict is not None else _frame_status_lookup(roots)
     service = GroupService(_scanner(args), roots)
     try:
         report = service.run(source, mode=args.mode, dry_run=args.dry_run,
-                             verdict=verdict, recursive=not args.no_recursive)
+                             verdict=verdict, recursive=not args.no_recursive,
+                             by_night=args.by_night,
+                             include_rejected=args.include_rejected,
+                             status_lookup=lookup)
     except (FileNotFoundError, RuntimeError) as exc:
         print(f"分组失败：{exc}", file=sys.stderr)
         return 1
+    finally:
+        if db is not None:
+            db.close()
 
     if args.json:
         print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
@@ -381,10 +507,19 @@ def cmd_group(args) -> int:
         counts = report.counts()
         mode = "DRY-RUN（未写盘）" if report.dry_run else "已落盘"
         print(f"数据根: {roots.root}")
+        print(f"vault: {roots.vault_root}")
+        print(f"输出: {roots.grouped}")
         print(f"分组 {counts['groups']}；通过 {counts['approved']} 帧；"
               f"判废 {counts['flagged']} 帧；尺寸冲突 {counts['conflicts']} 组  {mode}")
+        if counts["unscreened"]:
+            print(f"未筛帧（无筛片结论，按保留计）: {counts['unscreened']}")
+        if counts["excluded_rejected"]:
+            print(f"默认排除判废帧: {counts['excluded_rejected']}（--include-rejected 可收进 flagged/）")
+        if counts["excluded_deleted"]:
+            print(f"已删除帧（不计入）: {counts['excluded_deleted']}")
         for group in report.groups:
-            print(f"  {group['target']}/{group['device']}/{group['slug']}  "
+            print(f"  {group['target']}/{group['device']}"
+                  f"{'/' + group['night'] if group['night'] else ''}/{group['slug']}  "
                   f"{group['width']}×{group['height']}  "
                   f"{group['counts']['approved']}+{group['counts']['flagged']} 帧  "
                   f"{group['approved_integration_h']:.2f}h")
@@ -401,7 +536,7 @@ def cmd_pi(args) -> int:
     from ..domain.pi import ParamError
     from ..services.pi_service import PiService
 
-    roots = DataRoots.resolve(args.data_root)
+    roots = _roots(args)
     roots.ensure()
     resources = Path(args.resources) if getattr(args, "resources", None) else default_resources()
     params_path = Path(args.params) if args.params else resources / "pi" / "wbpp_defaults.yaml"
@@ -443,11 +578,168 @@ def cmd_pi(args) -> int:
     return 0 if report.ok else 1
 
 
+# --- 第七期：cull / pi-subframe / archive / clean ---
+def cmd_cull(args) -> int:
+    from ..services.cull_service import CullService
+
+    roots, container = _build_container(args)
+    try:
+        service = CullService(roots, container.frame_repo,
+                              rollup=container.import_service.rollup_hours)
+        report = service.run(args.report, delete_rejected=args.delete_rejected,
+                             yes=args.yes, dry_run=args.dry_run)
+    except (FileNotFoundError, ValueError) as exc:
+        container.db.close()
+        print(f"筛片报告读取失败：{exc}", file=sys.stderr)
+        return 1
+    container.db.close()
+
+    if args.json:
+        print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(f"数据根: {roots.root}")
+        print(f"报告: {args.report}（匹配 DB 帧 {report.matched}/{report.reported}，"
+              f"未匹配 {report.unmatched}）")
+        state = "DRY-RUN（未改库）" if args.dry_run else "已回写 qc_status"
+        print(f"通过 {report.accepted}；判废 {report.rejected}  {state}")
+        if args.delete_rejected:
+            if report.dry_run:
+                print(f"删除预演：将删 {len(report.planned_deletes)} 个文件（加 --yes 执行）")
+                for path in report.planned_deletes:
+                    print(f"  [待删] {path}")
+            else:
+                print(f"已删除 {report.deleted} 帧的判废文件；日志: {report.log or '-'}")
+        for item in report.skipped:
+            print(f"  [跳过] {item.get('path') or item.get('frame_id')}: {item['reason']}")
+        for error in report.errors:
+            print(f"  [失败] {error}", file=sys.stderr)
+    return 0 if report.ok else 1
+
+
+def cmd_pi_subframe(args) -> int:
+    from ..adapters.pi import load_subframe_params
+    from ..domain.pi import ParamError
+    from ..services.pi_subframe_service import PiSubframeService
+
+    if args.dry_run and args.run:
+        print("--dry-run 与 --run 只能二选一", file=sys.stderr)
+        return 2
+    if args.background and not args.run:
+        print("--background 需要与 --run 一起用", file=sys.stderr)
+        return 2
+    roots = _roots(args)
+    roots.ensure()
+    resources = Path(args.resources) if getattr(args, "resources", None) else default_resources()
+    params_path = (Path(args.params) if args.params
+                   else resources / "pi" / "subframe_defaults.yaml")
+    try:
+        params = load_subframe_params(params_path)
+    except ParamError as exc:
+        print(f"参数错误：{exc}", file=sys.stderr)
+        return 1
+
+    service = PiSubframeService(roots, params, params_path=params_path)
+    # --all --run 默认后台调用 PI（一条命令返回 PID 与日志）；--wait 才阻塞等 CSV。
+    background = bool(args.all and args.run and not args.wait)
+    report = service.run(grouped_root=args.grouped_root, device=args.device,
+                         script=args.script, dry_run=args.dry_run,
+                         execute=args.run, all_groups=args.all,
+                         background=background)
+
+    if args.json:
+        print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(f"数据根: {roots.root}")
+        print(f"分组目录: {Path(args.grouped_root) if args.grouped_root else roots.grouped}")
+        print(f"参数: {params_path}")
+        if not report.groups:
+            print("没有待处理的分组（先跑 deepsky group）。")
+        if args.all and report.batch:
+            print(f"批量脚本: {report.batch['script']}")
+            print(f"批量启动: {report.batch['batch']}  组数 {report.batch['groups']}")
+            if report.batch.get("pid"):
+                print(f"PI 后台 PID: {report.batch['pid']}  日志: {report.batch['log']}")
+                print("PI 正在后台执行；每组 subframe.csv 完成后出现在组目录。")
+                print("需要立即校验时用 --wait 重新执行（会等待并检查 CSV）。")
+        if args.all:
+            for record in report.groups:
+                flag = "已生成" if (report.batch and not report.mode == "dry-run") else "待生成"
+                print(f"  [{flag}] {record['device']} {record['target']}/{record['group']}"
+                      f"  -> {record['csv']}")
+        else:
+            for group in report.groups:
+                flag = "已生成" if group["written"] else "待生成"
+                print(f"  [{flag}] {group['device']} {group['target']}/{group['group']}")
+                print(f"    脚本: {group['script']}（{group['script_source']}）")
+                print(f"    批处理: {group['batch']}")
+                print(f"    CSV: {group['csv']}")
+        for result in report.results:
+            print(f"  [{result['status']}] {result['target']}/{result['group']}"
+                  f"  -> {result['csv']}")
+        if report.counts:
+            print("统计: " + "  ".join(f"{k}={v}" for k, v in sorted(report.counts.items())))
+        for error in report.errors:
+            print(f"  [失败] {error}", file=sys.stderr)
+    return 0 if report.ok else 1
+
+
+def cmd_archive(args) -> int:
+    from ..services.archive_service import ArchiveService
+
+    roots, container = _build_container(args)
+    try:
+        service = ArchiveService(roots, container.frame_repo,
+                                 rollup=container.import_service.rollup_hours)
+        report = service.run(dry_run=not args.yes, include_masters=not args.no_masters)
+    finally:
+        container.db.close()
+
+    if args.json:
+        print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        mode = "DRY-RUN（未复制/未删除）" if report.dry_run else "已归档"
+        print(f"数据根: {roots.root}")
+        print(f"vault: {roots.vault_root}  workspace: {roots.workspace_root}  {mode}")
+        print(f"本地帧 {report.frames}；需复制到 vault {report.frames_copied}；"
+              f"已归档 {report.frames_archived}")
+        if not args.no_masters:
+            print(f"master 复制 {report.masters_copied}；本地删除 {report.masters_removed}")
+        for item in report.skipped:
+            print(f"  [跳过] {item}")
+        for error in report.errors:
+            print(f"  [失败] {error}", file=sys.stderr)
+        if report.dry_run:
+            print("\n确认后加 --yes 执行归档（本地副本删除后 storage_state=VAULT）。")
+        elif report.log:
+            print(f"日志: {report.log}")
+    return 0 if report.ok else 1
+
+
+def cmd_clean(args) -> int:
+    from ..services.archive_service import clean_workspace
+
+    if not args.workspace:
+        print("请指定 --workspace（清理 workspace/deliver）", file=sys.stderr)
+        return 2
+    roots = _roots(args)
+    payload = clean_workspace(roots, dry_run=not args.yes)
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        mode = "DRY-RUN（未删除）" if payload["dry_run"] else "已清理"
+        size_mb = payload["bytes"] / (1024 * 1024)
+        print(f"{payload['root']}")
+        print(f"{mode}：{payload['files']} 个文件，{size_mb:.2f} MiB")
+        if payload["dry_run"]:
+            print("确认后加 --yes 执行。")
+    return 0
+
+
 def cmd_mosaic(args) -> int:
     from ..domain.mosaic import PanelError
     from ..services.mosaic_service import MosaicService
 
-    roots = DataRoots.resolve(args.data_root)
+    roots = _roots(args)
     roots.ensure()
     service = MosaicService(_scanner(args), roots, solver=args.solver)
 
@@ -631,11 +923,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"deepsky {__version__}")
     parser.add_argument("--data-root", default=None,
                         help="数据根目录（默认 .deepsky-studio 或 DEEPSKY_DATA_ROOT）")
+    parser.add_argument("--vault-root", default=None,
+                        help="云同步素材根（缺省=data-root；可用 DEEPSKY_VAULT_ROOT）")
+    parser.add_argument("--workspace-root", default=None,
+                        help="本地临时工作区（缺省=data-root；与 vault 同盘才能硬链接）")
     parser.add_argument("--resources", default=None, help="资源目录（默认随包 resources/）")
     sub = parser.add_subparsers(dest="command", required=True)
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--data-root", default=argparse.SUPPRESS)
+    common.add_argument("--vault-root", default=argparse.SUPPRESS)
+    common.add_argument("--workspace-root", default=argparse.SUPPRESS)
     common.add_argument("--resources", default=argparse.SUPPRESS)
 
     verify = sub.add_parser("verify", parents=[common],
@@ -682,24 +980,33 @@ def build_parser() -> argparse.ArgumentParser:
     channels.set_defaults(func=cmd_channels)
 
     organize = sub.add_parser("organize", parents=[common],
-                              help="按目标/夜/机身落位（默认 dry-run）")
+                              help="按目标/夜/机身落位（默认 dry-run，只在 vault 内整理）")
     organize.add_argument("--dir", required=True, help="待整理素材根目录")
-    organize.add_argument("--device", default=None, help="机身 id（缺省读 FITS 头）")
+    organize.add_argument("--device", default=None, help="机身 id（缺省读 FITS 头；入库时缺省 seestar-s50）")
+    organize.add_argument("--profile", default=None, help="设备画像 YAML（index 模式播种设备用）")
     organize.add_argument("--tz", default=None, help="时区（缺省按本地）")
     organize.add_argument("--no-recursive", action="store_true", help="只扫描第一层")
-    organize.add_argument("--yes", action="store_true", help="确认执行（真移动文件）")
+    organize.add_argument("--yes", action="store_true", help="确认执行（真移动文件或真入库）")
+    organize.add_argument("--in-place", action="store_true",
+                          help="素材已在 vault 内：只入库，不移动文件")
+    organize.add_argument("--index-only", action="store_true",
+                          help="只把素材索引入库，不做任何落位")
     organize.add_argument("--undo", default=None, help="按落位日志回滚：传 JSONL 日志路径")
     organize.add_argument("--json", action="store_true", help="以 JSON 输出")
     organize.set_defaults(func=cmd_organize)
 
     group = sub.add_parser("group", parents=[common],
-                           help="按 目标×机身×滤镜×曝光×gain×binning 分组落盘")
-    group.add_argument("--dir", default=None, help="素材目录（缺省 data-root/targets）")
+                           help="按 目标×机身×滤镜×曝光×gain×binning 分组落盘（workspace）")
+    group.add_argument("--dir", default=None, help="素材目录（缺省 vault/targets）")
     group.add_argument("--device", default=None, help="机身 id（缺省读 FITS 头）")
     group.add_argument("--tz", default=None, help="时区（缺省按本地）")
     group.add_argument("--mode", choices=("hardlink", "copy"), default="hardlink",
                        help="approved/flagged 落盘方式（默认硬链接，失败自动复制）")
     group.add_argument("--verdict", default=None, help="外部筛片清单（CSV/JSON）")
+    group.add_argument("--by-night", action="store_true",
+                       help="把 night 加入组键与路径层级")
+    group.add_argument("--include-rejected", action="store_true",
+                       help="把判废帧也收进 flagged/（默认只收通过或未筛帧）")
     group.add_argument("--dry-run", action="store_true", help="只算分组不写盘")
     group.add_argument("--no-recursive", action="store_true", help="只扫描第一层")
     group.add_argument("--json", action="store_true", help="以 JSON 输出")
@@ -715,6 +1022,50 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--retry-failed", action="store_true", help="重排未超过重试上限的 FAILED")
     pi.add_argument("--json", action="store_true", help="以 JSON 输出")
     pi.set_defaults(func=cmd_pi)
+
+    subframe = sub.add_parser("pi-subframe", parents=[common],
+                              help="SubframeSelector 批量：一次扫描所有组并调用 PI")
+    subframe.add_argument("--params", default=None,
+                          help="筛片参数 YAML（缺省 resources/pi/subframe_defaults.yaml）")
+    subframe.add_argument("--grouped-root", default=None,
+                          help="分组产物根（缺省 workspace/deliver/grouped）")
+    subframe.add_argument("--device", default=None, help="只处理某个机身")
+    subframe.add_argument("--script", default=None,
+                          help="用自己的筛片脚本覆盖模板（PJSR 路径）")
+    subframe.add_argument("--all", action="store_true",
+                          help="批量模式：生成一个覆盖全部组的脚本（推荐）")
+    subframe.add_argument("--dry-run", action="store_true", help="只列计划，不写脚本")
+    subframe.add_argument("--run", action="store_true", help="生成后调用 PixInsight 执行")
+    subframe.add_argument("--background", action="store_true",
+                          help="配合 --run：PI 后台执行（--all 时默认即后台）")
+    subframe.add_argument("--wait", action="store_true",
+                          help="配合 --run：阻塞等待 PI 完成并校验每组 subframe.csv")
+    subframe.add_argument("--json", action="store_true", help="以 JSON 输出")
+    subframe.set_defaults(func=cmd_pi_subframe)
+
+    cull = sub.add_parser("cull", parents=[common],
+                          help="读 PI/AstroStack 报告，回写通过/判废（可删判废帧）")
+    cull.add_argument("--report", required=True, help="筛片报告 CSV（PI SubframeSelector / AstroStack）")
+    cull.add_argument("--delete-rejected", action="store_true",
+                      help="删除判废帧（默认 dry-run，加 --yes 才删）")
+    cull.add_argument("--yes", action="store_true", help="确认删除判废帧")
+    cull.add_argument("--dry-run", action="store_true", help="只预览，不写库也不删除")
+    cull.add_argument("--json", action="store_true", help="以 JSON 输出")
+    cull.set_defaults(func=cmd_cull)
+
+    archive = sub.add_parser("archive", parents=[common],
+                             help="把 workspace 副本与 master 归档回 vault（默认 dry-run）")
+    archive.add_argument("--no-masters", action="store_true", help="只归档帧，不处理 workspace/stacks")
+    archive.add_argument("--yes", action="store_true", help="确认复制/移动并改 DB")
+    archive.add_argument("--json", action="store_true", help="以 JSON 输出")
+    archive.set_defaults(func=cmd_archive)
+
+    clean = sub.add_parser("clean", parents=[common],
+                           help="清理 workspace 工作产物（默认 dry-run）")
+    clean.add_argument("--workspace", action="store_true", help="清理 workspace/deliver")
+    clean.add_argument("--yes", action="store_true", help="确认删除")
+    clean.add_argument("--json", action="store_true", help="以 JSON 输出")
+    clean.set_defaults(func=cmd_clean)
 
     mosaic = sub.add_parser("mosaic", parents=[common],
                             help="马赛克面板清单与三断言")

@@ -216,6 +216,9 @@ class Frame:
     star_count: int | None = None
     qc_status: str = "PENDING"         # 'PENDING'|'ACCEPTED'|'EXTERNAL_REJECTED'|'UNSURE'
     reject_reason: str | None = None
+    vault_path: str | None = None      # 云同步目录路径（第七期）
+    workspace_path: str | None = None  # 本地工作副本路径（archive 后清空）
+    storage_state: str = "VAULT"       # 'VAULT'|'WORKSPACE'|'BOTH'|'MISSING'|'DELETED'
 
 
 @dataclass

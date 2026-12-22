@@ -43,12 +43,13 @@ def _new_frame(db, session_id, suffix, exposure_s, filter_name, qc_status,
     ))
 
 
-def test_schema_reaches_0007_and_has_channel_columns(db):
-    assert db.current_version() == 7
+def test_schema_reaches_0009_and_has_channel_columns(db):
+    assert db.current_version() == 9
     frame_cols = {r["name"] for r in db.conn.execute("PRAGMA table_info(frame)")}
     slot_cols = {r["name"] for r in db.conn.execute("PRAGMA table_info(plan_slot)")}
     session_cols = {r["name"] for r in db.conn.execute("PRAGMA table_info(session)")}
     assert {"gain", "binning", "target_id", "panel"} <= frame_cols
+    assert {"vault_path", "workspace_path", "storage_state"} <= frame_cols
     assert "filter" in slot_cols
     assert "night_date" in session_cols
     tables = {r["name"] for r in db.conn.execute(
@@ -98,3 +99,36 @@ def test_channel_ensure_from_frames_creates_rows_idempotently(db):
     assert repo.ensure_from_frames(tid) == ["LP", "UNKNOWN"]
     assert repo.ensure_from_frames(tid) == ["LP", "UNKNOWN"]
     assert [r["channel"] for r in repo.list(tid)] == ["LP", "UNKNOWN"]
+
+
+def test_deleted_frames_do_not_count_towards_progress(db):
+    """第七期：ACCEPTED 但 storage_state=DELETED 的帧不计进度与缺口。"""
+    tid = _seed_target(db)
+    sid = _new_session(db, tid)
+    kept = _new_frame(db, sid, "kept", 600.0, "HA", "ACCEPTED")
+    gone = _new_frame(db, sid, "gone", 1200.0, "HA", "ACCEPTED")
+    repo = FrameRepo(db)
+    repo.mark_deleted(gone)
+    assert repo.get(gone)["storage_state"] == "DELETED"
+    assert repo.get(kept)["storage_state"] == "VAULT"
+
+    ChannelRepo(db).upsert(tid, "HA", ideal_h=1.0, ideal_source="USER")
+    row = ChannelRepo(db).progress(tid)[0]
+    assert row["accumulated_h"] == pytest.approx(600.0 / 3600.0)
+    assert row["gap_minutes"] == pytest.approx(60.0 - 10.0)
+
+
+def test_storage_columns_backfill_legacy_file_path(db):
+    """迁移 0009：旧 file_path 回填为 vault_path，storage_state 默认 VAULT。"""
+    tid = _seed_target(db)
+    sid = _new_session(db, tid)
+    fid = _new_frame(db, sid, "legacy", 300.0, "HA", "ACCEPTED")
+    row = FrameRepo(db).get(fid)
+    assert row["vault_path"] == "/tmp/legacy.fit"
+    assert row["workspace_path"] is None
+    assert row["storage_state"] == "VAULT"
+
+    FrameRepo(db).set_storage(fid, "/vault/legacy.fit", "/ws/legacy.fit", "BOTH")
+    row = FrameRepo(db).get(fid)
+    assert (row["vault_path"], row["workspace_path"], row["storage_state"]) == (
+        "/vault/legacy.fit", "/ws/legacy.fit", "BOTH")

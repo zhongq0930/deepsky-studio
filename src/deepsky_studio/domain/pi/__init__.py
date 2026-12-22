@@ -11,6 +11,14 @@ from .params import (
     format_template,
     parse_params,
 )
+from .subframe import (
+    SubframeParamError,
+    SubframeParams,
+    build_batch,
+    parse_subframe_params,
+    render_template,
+    script_context,
+)
 
 __all__ = [
     "STATUSES",
@@ -21,9 +29,15 @@ __all__ = [
     "PiCommand",
     "PiGroup",
     "PiParams",
+    "SubframeParamError",
+    "SubframeParams",
     "assert_model_isolation",
+    "build_batch",
     "build_command",
     "build_commands",
     "format_template",
     "parse_params",
+    "parse_subframe_params",
+    "render_template",
+    "script_context",
 ]

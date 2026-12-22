@@ -1,9 +1,12 @@
-# WBPP / PixInsight 批次参数（第三期数据契约）
+# WBPP / PixInsight 批次参数（第三期数据契约；第七期改为 master 落 workspace/stacks）
 #
 # 纪律：所有 PI 参数只在这里维护，代码里不写死任何参数。
 # 占位符：{data_root} {device} {target} {group} {filter} {binning} {gain}
 #         {exposure_s} {frames} {output_dir}
-# 型号隔离：每个机身独立配置，命令只能写到 output_dir（<data_root>/deliver/pi/<机身>/ 下）。
+# 第七期：pi 命令的 {data_root} 是 workspace_root（本地临时区），
+#        master 直接输出到 workspace/stacks/<机身>/<目标>/<组>/，
+#        再由 `deepsky archive` 复制/移动到 vault_root/stacks。
+# 型号隔离：每个机身独立配置，输出只能写到本机身的 deliver/pi 或 stacks 下。
 schema_version: 1
 
 defaults:
@@ -21,9 +24,9 @@ devices:
       - --filter={filter}
       - --frames={frames}
       - --binning={binning}
-    output_dir: "{data_root}/deliver/pi/{device}/{target}/{group}"
+    output_dir: "{data_root}/stacks/{device}/{target}/{group}"
     expected_outputs:
       - "{output_dir}/master/masterLight_BIN-{binning}_WCS_{filter}.xisf"
-      - "{output_dir}/log/wbpp.log"
+      - "{output_dir}/wbpp.log"
     timeout_s: 7200
     max_attempts: 2

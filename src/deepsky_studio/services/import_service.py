@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..adapters.verdict import VerdictManifest
+from ..app.paths import DataRoots, storage_columns, storage_state_for
 from ..data.repositories import CatalogRepo, ChannelRepo, FrameRepo, SessionRepo, TargetRepo
 from ..domain.model import Frame, Session, Target
 from ..domain.model.naming import (
@@ -59,7 +60,7 @@ class ImportService:
                  channel_repo: ChannelRepo | None = None,
                  catalog_repo: CatalogRepo | None = None,
                  timezone: str | None = None,
-                 plan_repo=None):
+                 plan_repo=None, roots: DataRoots | None = None):
         self._reader = frame_reader
         self._sessions = session_repo
         self._frames = frame_repo
@@ -68,6 +69,7 @@ class ImportService:
         self._catalogs = catalog_repo
         self._timezone = timezone
         self._plans = plan_repo
+        self._roots = roots
 
     def import_tree(self, source_dir: str | Path, device_id: str,
                     site_id: int | None = None,
@@ -137,6 +139,7 @@ class ImportService:
                     accepted = verdict.accepted
                     reason = verdict.reason
                 status = "ACCEPTED" if accepted else "EXTERNAL_REJECTED"
+                vault_path, workspace_path = self._storage_paths(rec.path)
                 frame = Frame(
                     id=None, session_id=session_id, target_id=rec.target_id,
                     panel=rec.panel, role="LIGHT", file_path=str(rec.path),
@@ -145,13 +148,25 @@ class ImportService:
                     filter=fd.filter, gain=fd.gain, binning=fd.binning,
                     header_json=fd.header_json, qc_status=status,
                     reject_reason=reason,
+                    vault_path=vault_path, workspace_path=workspace_path,
+                    storage_state="VAULT" if vault_path else "WORKSPACE",
                 )
                 fid = self._frames.upsert(frame)
                 if fid is None:
                     result.duplicate_frames += 1
                     existing = self._frames.get_by_hash(fd.content_hash)
                     if existing:
-                        self._frames.update_import_meta(existing["id"], rec.target_id, rec.panel)
+                        self._frames.update_import_meta(
+                            existing["id"], rec.target_id, rec.panel,
+                            vault_path=vault_path, workspace_path=workspace_path,
+                        )
+                        if str(existing.get("storage_state") or "") != "DELETED":
+                            merged_vault = vault_path or existing.get("vault_path")
+                            merged_workspace = workspace_path or existing.get("workspace_path")
+                            self._frames.set_storage(
+                                existing["id"], merged_vault, merged_workspace,
+                                storage_state_for(merged_vault, merged_workspace),
+                            )
                         if manifest is not None:
                             self._frames.set_verdict(existing["id"], status, reason)
                         touched_sessions.add(int(existing["session_id"]))
@@ -258,7 +273,8 @@ class ImportService:
         return self._sessions.create(session), False
 
     def _refresh_session(self, session_id: int, note: str | None) -> float:
-        frames = self._frames.list_by_session(session_id)
+        frames = [f for f in self._frames.list_by_session(session_id)
+                  if str(f.get("storage_state") or "VAULT") != "DELETED"]
         total = len(frames)
         accepted = sum(1 for f in frames if f["qc_status"] == "ACCEPTED")
         rejected = sum(1 for f in frames if f["qc_status"] == "EXTERNAL_REJECTED")
@@ -267,6 +283,12 @@ class ImportService:
         self._sessions.update_summary(session_id, total, accepted, rejected,
                                       effective_h, notes=note)
         return effective_h
+
+    def _storage_paths(self, path: Path) -> tuple[str | None, str | None]:
+        """按双根判定写 vault_path 还是 workspace_path（缺省算 vault）。"""
+        if self._roots is None:
+            return str(path), None
+        return storage_columns(path, self._roots)
 
     def _refresh_target(self, target_id: int) -> None:
         total_eff = self._sessions.effective_h_by_target(target_id)

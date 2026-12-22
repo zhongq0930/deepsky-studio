@@ -1,7 +1,9 @@
 """organize 服务：扫描 → 生成落位计划 → 确认后执行 → 按日志回滚。
 
-纪律（第三期）：
-- 计划与执行分离：默认只出计划，`--yes` 才真正移动文件；
+纪律（第七期）：
+- 落位目录只在 vault 内：`<vault_root>/targets/<目标>/sessions/<夜>_<机身>/`，
+  默认 dry-run，`--yes` 才移动，绝不把素材移出 vault；
+- `--in-place` / `--index-only` 只入库不改文件（in-place 要求素材已在 vault 内）；
 - 每次执行写 JSONL 日志（data_root/logs/organize-<时间>.jsonl），undo 按日志逆序搬回；
 - 目标冲突（同名不同尺寸）一律不覆盖，进冲突清单。
 """
@@ -29,6 +31,16 @@ class OrganizeReport:
 
 
 @dataclass
+class IndexReport:
+    scanned: int = 0
+    new_frames: int = 0
+    duplicate_frames: int = 0
+    session_ids: list[int] = field(default_factory=list)
+    target_ids: list[int] = field(default_factory=list)
+    note: str = ""
+
+
+@dataclass
 class UndoReport:
     restored: int = 0
     missing: int = 0
@@ -41,14 +53,37 @@ class UndoReport:
 
 
 class OrganizeService:
-    def __init__(self, scanner, roots):
+    def __init__(self, scanner, roots, indexer=None):
         self._scanner = scanner
         self._roots = roots
+        self._indexer = indexer
 
     def plan(self, source: str | Path, recursive: bool = True,
              source_root: str | Path | None = None) -> OrganizePlan:
         frames = self._scanner.scan_tree(source, recursive=recursive)
-        return build_plan(frames, self._roots.root, source_root=source_root or source)
+        return build_plan(frames, self._roots.vault_root,
+                          source_root=source_root or source)
+
+    def scan_count(self, source: str | Path, recursive: bool = True) -> int:
+        return len(self._scanner.scan_tree(source, recursive=recursive))
+
+    def index(self, source: str | Path, device: str, site_id: int | None = None,
+              timezone: str | None = None, recursive: bool = True) -> IndexReport:
+        """只入库、不动文件（--in-place / --index-only）。"""
+        if self._indexer is None:
+            raise RuntimeError("未装配导入索引器，无法执行 index-only")
+        result = self._indexer.import_tree(
+            source, device_id=device, site_id=site_id, recursive=recursive,
+            timezone=timezone,
+        )
+        return IndexReport(
+            scanned=result.scanned_frames,
+            new_frames=result.new_frames,
+            duplicate_frames=result.duplicate_frames,
+            session_ids=list(result.session_ids),
+            target_ids=list(result.target_ids),
+            note=result.note,
+        )
 
     def apply(self, plan: OrganizePlan, journal: str | Path | None = None,
               now: datetime | None = None) -> OrganizeReport:

@@ -83,8 +83,13 @@ class Container:
 def build_container(db_path: str | Path, resources_dir: str | Path | None = None,
                     ephemeris_dir: str | Path | None = None,
                     rules_path: str | Path | None = None,
-                    filter_alias_path: str | Path | None = None) -> Container:
+                    filter_alias_path: str | Path | None = None,
+                    roots: "DataRoots | None" = None) -> Container:
+    from .paths import DataRoots
+
     resources = Path(resources_dir) if resources_dir else DEFAULT_RESOURCES
+    if roots is None:
+        roots = DataRoots.resolve(Path(db_path).parent)
     db = Database(db_path)
     db.migrate()
 
@@ -123,7 +128,8 @@ def build_container(db_path: str | Path, resources_dir: str | Path | None = None
     frame_reader = FrameReader(filter_normalizer=normalizer)
     import_service = ImportService(frame_reader, session_repo, frame_repo,
                                    target_repo, channel_repo=channel_repo,
-                                   catalog_repo=catalog_repo, plan_repo=plan_repo)
+                                   catalog_repo=catalog_repo, plan_repo=plan_repo,
+                                   roots=roots)
 
     plan_export_service = PlanExportService(plan_repo, target_repo)
     slot_writeback_service = SlotWritebackService(plan_repo, frame_repo)

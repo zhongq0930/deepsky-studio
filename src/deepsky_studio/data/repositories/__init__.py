@@ -603,11 +603,13 @@ class FrameRepo:
                 """INSERT INTO frame(
                      session_id, target_id, panel, role, file_path, content_hash,
                      width, height, exposure_s, date_obs, filter, gain, binning,
-                     header_json, qc_status, reject_reason)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     header_json, qc_status, reject_reason,
+                     vault_path, workspace_path, storage_state)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (f.session_id, f.target_id, f.panel, f.role, f.file_path, f.content_hash,
                  f.width, f.height, f.exposure_s, f.date_obs, f.filter or "UNKNOWN",
-                 f.gain, f.binning, f.header_json, f.qc_status, f.reject_reason),
+                 f.gain, f.binning, f.header_json, f.qc_status, f.reject_reason,
+                 f.vault_path or f.file_path, f.workspace_path, f.storage_state),
             )
             return int(cur.lastrowid)
 
@@ -626,12 +628,20 @@ class FrameRepo:
             )
 
     def update_import_meta(self, frame_id: int, target_id: int | None,
-                           panel: str | None) -> None:
-        """重导入时补齐目标/面板维度（不覆盖已有关联）。"""
+                           panel: str | None, vault_path: str | None = None,
+                           workspace_path: str | None = None,
+                           storage_state: str | None = None) -> None:
+        """重导入时补齐目标/面板/存储维度（不覆盖已有关联）。"""
         with self._db.transaction() as conn:
             conn.execute(
-                "UPDATE frame SET target_id=COALESCE(?, target_id), panel=COALESCE(?, panel) WHERE id=?",
-                (target_id, panel, frame_id),
+                """UPDATE frame SET
+                     target_id=COALESCE(?, target_id),
+                     panel=COALESCE(?, panel),
+                     vault_path=COALESCE(?, vault_path),
+                     workspace_path=COALESCE(?, workspace_path),
+                     storage_state=COALESCE(?, storage_state)
+                   WHERE id=?""",
+                (target_id, panel, vault_path, workspace_path, storage_state, frame_id),
             )
 
     def list_by_session(self, session_id: int, role: str = "LIGHT"):
@@ -664,17 +674,45 @@ class FrameRepo:
         return dict(row) if row else None
 
     def accepted_minutes(self, device_id: str, night_date: str) -> list[dict]:
-        """某机身某夜按 目标×滤镜 汇总通过帧的有效分钟数（回写用）。"""
+        """某机身某夜按 目标×滤镜 汇总通过帧的有效分钟数（回写用）。
+
+        只认 ACCEPTED 且 storage_state != DELETED 的 LIGHT 帧（第七期）。
+        """
         rows = self._db.conn.execute(
             """SELECT s.target_id AS target_id, COALESCE(s.filter,'UNKNOWN') AS filter,
                       SUM(f.exposure_s)/60.0 AS minutes
                FROM frame f JOIN session s ON s.id=f.session_id
                WHERE f.role='LIGHT' AND f.qc_status='ACCEPTED'
+                 AND COALESCE(f.storage_state, 'VAULT') <> 'DELETED'
                  AND s.device_profile_id=? AND s.night_date=?
                GROUP BY s.target_id, COALESCE(s.filter,'UNKNOWN')""",
             (device_id, night_date),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def all_frames(self, role: str = "LIGHT") -> list[dict]:
+        """全部帧（含存储状态），供 cull / archive 按路径匹配。"""
+        rows = self._db.conn.execute(
+            "SELECT * FROM frame WHERE role=? ORDER BY id", (role,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_storage(self, frame_id: int, vault_path: str | None,
+                    workspace_path: str | None, storage_state: str) -> None:
+        """更新双根路径与存储状态（不动 qc_status）。"""
+        with self._db.transaction() as conn:
+            conn.execute(
+                """UPDATE frame SET vault_path=?, workspace_path=?, storage_state=?
+                   WHERE id=?""",
+                (vault_path, workspace_path, storage_state, frame_id),
+            )
+
+    def mark_deleted(self, frame_id: int) -> None:
+        """cull --delete-rejected：文件已删除，保留判定记录但退出进度统计。"""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE frame SET storage_state='DELETED' WHERE id=?", (frame_id,)
+            )
 
 
 class ChannelRepo:

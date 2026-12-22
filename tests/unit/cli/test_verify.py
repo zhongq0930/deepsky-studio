@@ -14,8 +14,8 @@ def test_verify_creates_tree_and_database(tmp_path, capsys):
 
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
-    assert payload["schema_version"] == 7
-    assert payload["applied_migrations"] == [1, 2, 3, 4, 5, 6, 7]
+    assert payload["schema_version"] == 9
+    assert payload["applied_migrations"] == [1, 2, 3, 4, 5, 6, 7, 9]
     assert all(payload["resources"].values())
     assert all(payload["schema"].values())
 
