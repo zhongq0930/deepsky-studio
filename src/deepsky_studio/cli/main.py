@@ -5,6 +5,12 @@
   deepsky plan                  生成周/月计划（默认 dry-run，--apply 落库）
   deepsky import                递归导入素材，可附外部筛片清单
   deepsky channels              查看目标×通道进度，可导出 CSV
+
+第三期：
+  deepsky organize              按目标/夜/机身落位（默认 dry-run，--yes 执行，--undo 回滚）
+  deepsky group                 目标×机身×滤镜×曝光×gain×bin 分组落盘
+  deepsky pi                    WBPP 批次账本（默认 dry-run，--run 执行，--retry-failed 重试）
+  deepsky mosaic                panels / inventory / solve / manifest / check（三断言）
 """
 from __future__ import annotations
 
@@ -25,6 +31,7 @@ _REQUIRED_RESOURCES = (
     "profiles/seestar-s50.yaml",
     "rule_tables/exposure_rules.yaml",
     "rules/filter_alias.yaml",
+    "pi/wbpp_defaults.yaml",
 )
 
 _CSV_COLUMNS = (
@@ -269,6 +276,230 @@ def cmd_channels(args) -> int:
     return 0
 
 
+# --- 第三期：organize / group / pi / mosaic ---
+def _scanner(args):
+    from ..adapters.imaging import FilterAliasNormalizer, HeaderScanner
+
+    resources = Path(args.resources) if getattr(args, "resources", None) else default_resources()
+    alias_path = resources / "rules" / "filter_alias.yaml"
+    normalizer = FilterAliasNormalizer(alias_path) if alias_path.exists() else None
+    return HeaderScanner(device=getattr(args, "device", None),
+                         timezone=getattr(args, "tz", None),
+                         filter_normalizer=normalizer)
+
+
+def cmd_organize(args) -> int:
+    from ..services.organize_service import OrganizeService
+
+    roots = DataRoots.resolve(args.data_root)
+    roots.ensure()
+    service = OrganizeService(_scanner(args), roots)
+
+    if args.undo:
+        report = service.undo(args.undo)
+        print(f"回滚 {args.undo}")
+        print(f"恢复 {report.restored} 个文件；缺失 {report.missing}；目标已占用 {report.conflicts}")
+        for source, error in report.errors:
+            print(f"  [失败] {source}: {error}", file=sys.stderr)
+        return 0 if report.ok else 1
+
+    try:
+        plan = service.plan(args.dir, recursive=not args.no_recursive)
+    except (FileNotFoundError, RuntimeError) as exc:
+        print(f"扫描失败：{exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(plan.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(f"数据根: {roots.root}")
+        print(f"扫描: {args.dir}")
+        counts = plan.counts()
+        print(f"计划移动 {counts['move']}；重复 {counts['duplicate']}；"
+              f"冲突 {counts['conflict']}；跳过 {counts['skipped']}")
+        for action in plan.actions:
+            print(f"  {action.source}  ->  {action.destination}")
+        for action, reason in plan.duplicates:
+            print(f"  [重复] {action.source.name}: {reason}")
+        for action, reason in plan.conflicts:
+            print(f"  [冲突] {action.source.name}: {reason}")
+
+    if not args.yes:
+        print("\nDRY-RUN：未移动任何文件；确认后加 --yes 执行。")
+        return 0
+
+    report = service.apply(plan)
+    print(f"\n已移动 {report.moved} 个文件；日志: {report.journal}")
+    if report.conflicts:
+        print(f"因目标已占用跳过 {report.conflicts} 个")
+    for source, error in report.errors:
+        print(f"  [失败] {source}: {error}", file=sys.stderr)
+    print(f"回滚命令: deepsky organize --undo {report.journal}")
+    return 0 if report.ok else 1
+
+
+def cmd_group(args) -> int:
+    from ..adapters.verdict import VerdictManifest
+    from ..services.group_service import GroupService
+
+    roots = DataRoots.resolve(args.data_root)
+    roots.ensure()
+    source = Path(args.dir) if args.dir else roots.targets
+    verdict = None
+    if args.verdict:
+        try:
+            verdict = VerdictManifest.load(args.verdict)
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"筛片清单读取失败：{exc}", file=sys.stderr)
+            return 1
+
+    service = GroupService(_scanner(args), roots)
+    try:
+        report = service.run(source, mode=args.mode, dry_run=args.dry_run,
+                             verdict=verdict, recursive=not args.no_recursive)
+    except (FileNotFoundError, RuntimeError) as exc:
+        print(f"分组失败：{exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        counts = report.counts()
+        mode = "DRY-RUN（未写盘）" if report.dry_run else "已落盘"
+        print(f"数据根: {roots.root}")
+        print(f"分组 {counts['groups']}；通过 {counts['approved']} 帧；"
+              f"判废 {counts['flagged']} 帧；尺寸冲突 {counts['conflicts']} 组  {mode}")
+        for group in report.groups:
+            print(f"  {group['target']}/{group['device']}/{group['slug']}  "
+                  f"{group['width']}×{group['height']}  "
+                  f"{group['counts']['approved']}+{group['counts']['flagged']} 帧  "
+                  f"{group['approved_integration_h']:.2f}h")
+            if not report.dry_run:
+                print(f"      产物: {group['dir']}")
+        for conflict in report.conflicts:
+            print(f"  [拒绝] {conflict['group']['target']}/{conflict['group']['slug']}: "
+                  f"{conflict['reason']}", file=sys.stderr)
+    return 0 if report.ok else 1
+
+
+def cmd_pi(args) -> int:
+    from ..adapters.pi import load_params
+    from ..domain.pi import ParamError
+    from ..services.pi_service import PiService
+
+    roots = DataRoots.resolve(args.data_root)
+    roots.ensure()
+    resources = Path(args.resources) if getattr(args, "resources", None) else default_resources()
+    params_path = Path(args.params) if args.params else resources / "pi" / "wbpp_defaults.yaml"
+    try:
+        params = load_params(params_path)
+    except ParamError as exc:
+        print(f"参数错误：{exc}", file=sys.stderr)
+        return 1
+
+    service = PiService(roots, params)
+    try:
+        report = service.run(dry_run=not args.run, retry_failed=args.retry_failed,
+                             grouped_root=args.grouped_root, device=args.device)
+    except ParamError as exc:
+        print(f"参数/隔离断言失败：{exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(f"数据根: {roots.root}")
+        print(f"参数: {params_path}")
+        if not report.planned and not report.results:
+            print("没有待处理的批次组（先跑 deepsky group）。")
+        if report.dry_run:
+            print(f"DRY-RUN：{len(report.planned)} 个批次待执行；确认后加 --run。")
+            for item in report.planned:
+                print(f"  [{item['device']}] {item['target']}/{item['group']}")
+                print(f"    {' '.join(item['argv'])}")
+                print(f"    输出: {item['output_dir']}")
+        for result in report.results:
+            print(f"  [{result['status']}] {result['device']} {result['target']}/{result['group']}"
+                  f"  exit={result['exit_code']}  {result['error'] or ''}")
+        counts = report.counts
+        if counts:
+            print("账本: " + "  ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+        for path in report.ledger_paths:
+            print(f"账本文件: {path}")
+    return 0 if report.ok else 1
+
+
+def cmd_mosaic(args) -> int:
+    from ..domain.mosaic import PanelError
+    from ..services.mosaic_service import MosaicService
+
+    roots = DataRoots.resolve(args.data_root)
+    roots.ensure()
+    service = MosaicService(_scanner(args), roots, solver=args.solver)
+
+    try:
+        if args.action == "panels":
+            rows = service.panels(args.dir)
+            if args.json:
+                print(json.dumps(rows, ensure_ascii=False, indent=2))
+            else:
+                print(f"面板 {len(rows)} 个（{args.dir}）")
+                for row in rows:
+                    print(f"  #{row['panel']}  {row['frames']:>3} 帧  "
+                          f"{row['width']}×{row['height']}  {row['integration_h']:.2f}h  "
+                          f"{','.join(row['filters'])}")
+            return 0
+        if args.action == "inventory":
+            payload = service.inventory(args.dir)
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(f"目标 {payload['target'] or '-'}；面板 {len(payload['panels'])}；"
+                      f"帧 {payload['total_frames']}；总积分 {payload['total_integration_h']:.2f}h")
+                if payload["missing_panels"]:
+                    print(f"缺失面板: {payload['missing_panels']}")
+            return 0
+        if args.action == "solve":
+            payload = service.solve(args.dir).as_dict()
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(f"求解计划: {payload['plan_path']}")
+                print(f"求解器 {payload['solver']}："
+                      f"{'可用' if payload['solver_available'] else '未安装（仅生成计划）'}")
+                for argv in payload["commands"]:
+                    print("  " + " ".join(argv))
+                print("未执行任何求解；请在外部运行上述命令。")
+            return 0
+        if args.action == "manifest":
+            payload = service.manifest(args.dir)
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(f"manifest: {payload['manifest_path']}")
+                print(f"目标 {payload['target']}；面板 {len(payload['panels'])}；"
+                      f"帧 {payload['total_frames']}")
+            return 0
+        payload = service.check(args.dir)
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            state = "OK" if payload["ok"] else "FAILED"
+            print(f"check: {state}")
+            for name, ok in payload["checks"].items():
+                print(f"  [{'ok' if ok else 'fail'}] {name}")
+            print(f"  manifest: {payload['manifest'] or '（未生成）'}")
+            for problem in payload["problems"]:
+                print(f"  - {problem}", file=sys.stderr)
+        return 0 if payload["ok"] else 1
+    except PanelError as exc:
+        print(f"马赛克断言失败：\n- " + "\n- ".join(exc.problems), file=sys.stderr)
+        return 1
+    except (FileNotFoundError, RuntimeError) as exc:
+        print(f"马赛克处理失败：{exc}", file=sys.stderr)
+        return 1
+
+
 def _num(value, digits: int) -> str:
     if value is None:
         return "-"
@@ -332,6 +563,49 @@ def build_parser() -> argparse.ArgumentParser:
     channels.add_argument("--target", type=int, default=None, help="只看某个 target_id")
     channels.add_argument("--csv", default=None, help="导出 CSV 路径")
     channels.set_defaults(func=cmd_channels)
+
+    organize = sub.add_parser("organize", parents=[common],
+                              help="按目标/夜/机身落位（默认 dry-run）")
+    organize.add_argument("--dir", required=True, help="待整理素材根目录")
+    organize.add_argument("--device", default=None, help="机身 id（缺省读 FITS 头）")
+    organize.add_argument("--tz", default=None, help="时区（缺省按本地）")
+    organize.add_argument("--no-recursive", action="store_true", help="只扫描第一层")
+    organize.add_argument("--yes", action="store_true", help="确认执行（真移动文件）")
+    organize.add_argument("--undo", default=None, help="按落位日志回滚：传 JSONL 日志路径")
+    organize.add_argument("--json", action="store_true", help="以 JSON 输出")
+    organize.set_defaults(func=cmd_organize)
+
+    group = sub.add_parser("group", parents=[common],
+                           help="按 目标×机身×滤镜×曝光×gain×binning 分组落盘")
+    group.add_argument("--dir", default=None, help="素材目录（缺省 data-root/targets）")
+    group.add_argument("--device", default=None, help="机身 id（缺省读 FITS 头）")
+    group.add_argument("--tz", default=None, help="时区（缺省按本地）")
+    group.add_argument("--mode", choices=("hardlink", "copy"), default="hardlink",
+                       help="approved/flagged 落盘方式（默认硬链接，失败自动复制）")
+    group.add_argument("--verdict", default=None, help="外部筛片清单（CSV/JSON）")
+    group.add_argument("--dry-run", action="store_true", help="只算分组不写盘")
+    group.add_argument("--no-recursive", action="store_true", help="只扫描第一层")
+    group.add_argument("--json", action="store_true", help="以 JSON 输出")
+    group.set_defaults(func=cmd_group)
+
+    pi = sub.add_parser("pi", parents=[common],
+                        help="WBPP 批次账本（默认 dry-run）")
+    pi.add_argument("--params", default=None,
+                    help="WBPP 参数 YAML（缺省 resources/pi/wbpp_defaults.yaml）")
+    pi.add_argument("--device", default=None, help="只处理某个机身")
+    pi.add_argument("--grouped-root", default=None, help="分组产物根（缺省 data-root/deliver/grouped）")
+    pi.add_argument("--run", action="store_true", help="真正执行命令（默认 dry-run）")
+    pi.add_argument("--retry-failed", action="store_true", help="重排未超过重试上限的 FAILED")
+    pi.add_argument("--json", action="store_true", help="以 JSON 输出")
+    pi.set_defaults(func=cmd_pi)
+
+    mosaic = sub.add_parser("mosaic", parents=[common],
+                            help="马赛克面板清单与三断言")
+    mosaic.add_argument("action", choices=("panels", "inventory", "solve", "manifest", "check"))
+    mosaic.add_argument("--dir", required=True, help="马赛克帧目录")
+    mosaic.add_argument("--solver", default="astap", help="求解器可执行文件名（solve 阶段写计划用）")
+    mosaic.add_argument("--json", action="store_true", help="以 JSON 输出")
+    mosaic.set_defaults(func=cmd_mosaic)
 
     return parser
 

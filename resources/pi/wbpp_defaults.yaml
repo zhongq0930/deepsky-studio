@@ -1,0 +1,29 @@
+# WBPP / PixInsight 批次参数（第三期数据契约）
+#
+# 纪律：所有 PI 参数只在这里维护，代码里不写死任何参数。
+# 占位符：{data_root} {device} {target} {group} {filter} {binning} {gain}
+#         {exposure_s} {frames} {output_dir}
+# 型号隔离：每个机身独立配置，命令只能写到 output_dir（<data_root>/deliver/pi/<机身>/ 下）。
+schema_version: 1
+
+defaults:
+  timeout_s: 7200
+  max_attempts: 2
+
+devices:
+  seestar-s50:
+    label: Seestar S50
+    executable: PixInsight
+    arguments:
+      - -r={output_dir}/wbpp.js
+      - -n
+      - --target={target}
+      - --filter={filter}
+      - --frames={frames}
+      - --binning={binning}
+    output_dir: "{data_root}/deliver/pi/{device}/{target}/{group}"
+    expected_outputs:
+      - "{output_dir}/master/masterLight_BIN-{binning}_WCS_{filter}.xisf"
+      - "{output_dir}/log/wbpp.log"
+    timeout_s: 7200
+    max_attempts: 2

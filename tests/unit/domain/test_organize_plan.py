@@ -1,0 +1,90 @@
+"""第三期：落位计划（目标/夜/机身）。"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from deepsky_studio.domain.model import ScannedFrame
+from deepsky_studio.domain.organize import (
+    build_plan,
+    destination_for,
+    invert_actions,
+    normalize_device,
+    safe_component,
+)
+
+
+def frame(path: Path, target="M42", night="2026-12-19", device="seestar-s50",
+          size=100, width=1080, height=1920) -> ScannedFrame:
+    return ScannedFrame(
+        path=path, target=target, panel=None, night=night, device=device,
+        filter="HA", exposure_s=600.0, gain=100.0, binning=2,
+        width=width, height=height, size_bytes=size,
+    )
+
+
+def test_destination_uses_target_night_device(tmp_path):
+    source = tmp_path / "raw" / "a.fit"
+    dest = destination_for(tmp_path, frame(source))
+    assert dest == tmp_path / "targets" / "M42" / "sessions" / "2026-12-19_seestar-s50" / "a.fit"
+
+
+def test_plan_moves_and_skips_already_placed(tmp_path):
+    source = tmp_path / "raw" / "a.fit"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"x" * 10)
+
+    plan = build_plan([frame(source, size=10)], tmp_path)
+    assert plan.total == 1
+    assert plan.actions[0].destination.parent.name == "2026-12-19_seestar-s50"
+
+    placed = plan.actions[0].destination
+    placed.parent.mkdir(parents=True)
+    placed.write_bytes(b"x" * 10)
+    plan2 = build_plan([frame(placed, size=10)], tmp_path)
+    assert plan2.total == 0
+    assert plan2.skipped[0][1] == "已在目标位置"
+
+
+def test_same_destination_same_size_is_duplicate(tmp_path):
+    left = tmp_path / "raw" / "sub1" / "a.fit"
+    right = tmp_path / "raw" / "sub2" / "a.fit"
+    for path in (left, right):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 10)
+
+    plan = build_plan([frame(left, size=10), frame(right, size=10)], tmp_path)
+    assert plan.total == 1
+    assert len(plan.duplicates) == 1
+
+
+def test_existing_destination_with_other_size_is_conflict(tmp_path):
+    source = tmp_path / "raw" / "a.fit"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"x" * 10)
+
+    occupying = destination_for(tmp_path, frame(source))
+    occupying.parent.mkdir(parents=True)
+    occupying.write_bytes(b"y" * 99)
+
+    plan = build_plan([frame(source, size=10)], tmp_path)
+    assert plan.total == 0
+    assert len(plan.conflicts) == 1
+    assert "不同尺寸" in plan.conflicts[0][1]
+
+
+def test_undo_inverts_reverse_order():
+    entries = [
+        {"source": "/a/1.fit", "destination": "/t/1.fit", "target": "M42",
+         "night": "2026-12-19", "device": "s50", "size_bytes": 1},
+        {"source": "/a/2.fit", "destination": "/t/2.fit", "target": "M42",
+         "night": "2026-12-19", "device": "s50", "size_bytes": 1},
+    ]
+    actions = invert_actions(entries)
+    assert [str(a.source) for a in actions] == ["/t/2.fit", "/t/1.fit"]
+    assert [str(a.destination) for a in actions] == ["/a/2.fit", "/a/1.fit"]
+
+
+def test_safe_component_and_device_normalize():
+    assert safe_component('M 42/../x') == "M 42_.._x"
+    assert normalize_device(" Seestar S50 ") == "seestar-s50"
+    assert normalize_device(None) == "unknown-device"

@@ -86,6 +86,21 @@ class DataRoots:
         return self.root / "deliver"
 
     @property
+    def grouped(self) -> Path:
+        """分组产物根（第三期：deliver/grouped/<目标>/<机身>/<分组>/）。"""
+        return self.deliver / "grouped"
+
+    @property
+    def pi(self) -> Path:
+        """PI 批次根（第三期：deliver/pi/<机身>/）。"""
+        return self.deliver / "pi"
+
+    @property
+    def mosaic(self) -> Path:
+        """马赛克产物根（第三期：deliver/mosaic/<目标>/）。"""
+        return self.deliver / "mosaic"
+
+    @property
     def logs(self) -> Path:
         return self.root / "logs"
 
@@ -108,6 +123,7 @@ class DataRoots:
         dirs = [
             self.root, self.plans, self.profiles, self.rules, self.targets,
             self.stacks, self.finals, self.deliver / "plans", self.deliver / "reports",
+            self.grouped, self.pi, self.mosaic,
             self.logs, self.inbox, self.quarantine,
         ]
         for d in dirs:
@@ -130,6 +146,9 @@ class DataRoots:
             "stacks": str(self.stacks),
             "finals": str(self.finals),
             "deliver": str(self.deliver),
+            "grouped": str(self.grouped),
+            "pi": str(self.pi),
+            "mosaic": str(self.mosaic),
             "logs": str(self.logs),
             "inbox": str(self.inbox),
             "quarantine": str(self.quarantine),

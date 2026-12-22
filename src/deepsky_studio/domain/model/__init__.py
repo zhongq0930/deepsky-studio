@@ -20,6 +20,7 @@ from .naming import (
     split_panel,
     target_from_filename,
 )
+from .scan import ScannedFrame
 
 __all__ = [
     "DeviceProfile",
@@ -31,6 +32,7 @@ __all__ = [
     "PlanState",
     "ReviewState",
     "SensorType",
+    "ScannedFrame",
     "Session",
     "ShootState",
     "Site",
