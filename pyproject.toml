@@ -20,12 +20,17 @@ dependencies = [
 imaging = [
     "astropy>=6.0",
 ]
+gui = [
+    "PySide6>=6.6",
+]
 dev = [
     "pytest>=8.0",
+    "PySide6>=6.6",
 ]
 
 [project.scripts]
 deepsky = "deepsky_studio.cli.main:main"
+deepsky-gui = "deepsky_studio.gui.__main__:main"
 
 [build-system]
 requires = ["hatchling"]
