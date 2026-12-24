@@ -36,6 +36,7 @@ class GuiFacade:
     def __init__(self, container):
         self._container = container
         self._preflight = PreflightService()
+        self._vault_missing = False
         initial = container.roots
         self._explicit_roots = (initial.vault_root != initial.root
                                 or initial.workspace_root != initial.root)
@@ -43,12 +44,21 @@ class GuiFacade:
         self._storage_configured = bool(saved) or self._explicit_roots
         if saved and not self._explicit_roots:
             try:
-                self._apply_roots(DataRoots.resolve(
-                    initial.root, vault_root=saved.get("vault_root"),
-                    workspace_root=saved.get("workspace_root")))
+                # 第十二期：主链路只有 vault；旧配置里的 workspace 忽略。
+                vault = saved.get("vault_root")
+                self._apply_roots(DataRoots.resolve(initial.root, vault_root=vault,
+                                                    workspace_root=vault),
+                                  ensure=False)
             except OSError:
                 self._storage_configured = False
-        container.roots.ensure()
+        vault_root = self.roots.vault_root
+        has_data = bool(container.session_repo.list()) or bool(
+            container.frame_repo.all_frames())
+        if has_data and not vault_root.is_dir():
+            # 已有库但 vault 不存在：不自动新建空 vault，交给「检查库路径」报错。
+            self._vault_missing = True
+        else:
+            container.roots.ensure()
         self._plan_preview: list[dict] | None = None
         self._plan_device: str | None = None
         self._last_journal: Path | None = None
@@ -75,11 +85,16 @@ class GuiFacade:
             "vault_root": str(self.roots.vault_root),
             "workspace_root": str(self.roots.workspace_root),
             "configured": self.storage_configured(),
+            "vault_missing": self._vault_missing,
         }
+
+    def save_vault_root(self, vault_root: str) -> dict:
+        """第十二期主链路：只保存 vault（源目录每次整理时选择）。"""
+        return self.save_storage_roots(vault_root, vault_root)
 
     def save_storage_roots(self, vault_root: str, workspace_root: str) -> dict:
         vault_root = str(Path(vault_root).expanduser().resolve())
-        workspace_root = str(Path(workspace_root).expanduser().resolve())
+        workspace_root = str(Path(workspace_root or vault_root).expanduser().resolve())
         issues = []
         issues += self._preflight.validate_root(vault_root, "vault")
         issues += self._preflight.validate_root(workspace_root, "workspace")
@@ -93,16 +108,18 @@ class GuiFacade:
             "workspace_root": str(new_roots.workspace_root),
         })
         self._storage_configured = True
+        self._vault_missing = False
         return self.storage_settings()
 
     def preflight_storage(self, source: str) -> dict:
         return self._preflight.check(
             source, self.roots.vault_root, self.roots.workspace_root).as_dict()
 
-    def _apply_roots(self, roots: DataRoots) -> None:
+    def _apply_roots(self, roots: DataRoots, ensure: bool = True) -> None:
         self._container.roots = roots
         self._container.import_service.set_roots(roots)
-        roots.ensure()
+        if ensure:
+            roots.ensure()
 
     # --- 旧布局迁移（第十期） ---
     def layout_preview(self) -> dict:
@@ -132,7 +149,38 @@ class GuiFacade:
         from ..services.layout_service import LayoutService
 
         return LayoutService(self.roots, self._container.frame_repo,
-                             self._container.session_repo)
+                             self._container.session_repo, scanner=self._scanner())
+
+    # --- 库路径体检与重新定位（第十二期） ---
+    def path_check(self) -> dict:
+        return self._path_service().check().as_dict()
+
+    def path_rebase_preview(self, old: str, new: str) -> dict:
+        return self._path_service().rebase(old, new, dry_run=True)
+
+    def path_rebase_apply(self, old: str, new: str) -> dict:
+        payload = self._path_service().rebase(old, new, dry_run=False, yes=True)
+        # 重新定位后把主链路切到新根，后续整理/筛片直接写新位置。
+        self.save_vault_root(new)
+        return payload
+
+    def path_rebase_undo(self, journal: str | None = None) -> dict:
+        path = journal or self.path_last_rebase_journal()
+        if not path:
+            raise FileNotFoundError("没有可回滚的重新定位日志")
+        return self._path_service().undo(path)
+
+    def path_last_rebase_journal(self) -> str | None:
+        logs = sorted(self.roots.logs.glob("path-rebase-*.jsonl"))
+        return str(logs[-1]) if logs else None
+
+    def _path_service(self):
+        from ..services.path_service import PathService
+
+        return PathService(self.roots, self._container.session_repo,
+                           self._container.frame_repo,
+                           settings_repo=self._container.settings_repo,
+                           db_path=self._container.db.path)
 
     def device_ids(self) -> list[str]:
         return [device.id for device in self._container.device_repo.list()]
@@ -273,9 +321,11 @@ class GuiFacade:
 
             with self._worker() as container:
                 service = LayoutService(container.roots, container.frame_repo,
-                                        container.session_repo)
+                                        container.session_repo,
+                                        scanner=self._scanner())
                 if undo_path:
-                    return service.undo(undo_path).as_dict()
+                    return service.undo(undo_path, progress=progress,
+                                        cancel=cancel).as_dict()
                 plan = service.plan()
                 return service.apply(plan, dry_run=False, progress=progress,
                                      cancel=cancel).as_dict()
@@ -345,7 +395,7 @@ class GuiFacade:
                                 yes=confirm, dry_run=dry_run)
 
     def screen_pi_subframe(self) -> dict:
-        """可选：一条命令批量筛片（需先做 group，走高级入口）。"""
+        """可选（高级页）：按分组产物批量调用 PI SubframeSelector；主链路不经过这里。"""
         from ..adapters.pi import load_subframe_params
         from ..services.pi_subframe_service import PiSubframeService
 
@@ -412,8 +462,8 @@ class GuiFacade:
             "gap_h": round(sum(float(r["gap_min"] or 0.0) for r in rows) / 60.0, 2),
         }
 
-    def reshoot_apply(self) -> dict:
-        rows = self.reshoot_rows()
+    def reshoot_apply(self, min_gap_min: float = 30.0) -> dict:
+        rows = self.reshoot_rows(min_gap_min)
         changed = self._container.reshoot_service.apply(rows)
         return {"rows": len(rows), "changed": changed}
 
@@ -492,25 +542,6 @@ class GuiFacade:
         return sorted(p.stem for p in directory.glob("*.csv"))
 
     # --- 高级入口（可选，不影响主链路） ---
-    def advanced_group_preview(self) -> dict:
-        from ..services.group_service import GroupService
-
-        index = self._container.frame_repo.status_index()
-
-        def lookup(path):
-            p = Path(path)
-            for key in (str(p).replace("\\", "/").lower(), p.name.lower()):
-                hit = index.get(key)
-                if hit is not None:
-                    return hit
-            return (None, None)
-
-        report = GroupService(self._scanner(), self.roots).run(
-            self.roots.targets, dry_run=True, status_lookup=lookup)
-        payload = report.counts()
-        payload["conflicts"] = len(report.conflicts)
-        return payload
-
     def advanced_pi_preview(self) -> dict:
         from ..adapters.pi import load_params
         from ..services.pi_service import PiService
@@ -530,9 +561,10 @@ class GuiFacade:
 
     def advanced_hint(self) -> str:
         return ("group / pi / mosaic 是可选高级入口，主链路不需要先分组。\n"
-                "需要硬链接交付包或 WBPP 批次时，可用 CLI：\n"
-                "  deepsky group --by-night\n"
-                "  deepsky pi --run\n"
+                "整理后的 targets/<目标>/<机身>/<夜>/<组>/ 已可直接做 WBPP 批次，"
+                "也不要求硬链接交付包。\n"
+                "需要的仍可用 CLI：\n"
+                "  deepsky pi --run [--output DIR]\n"
                 "  deepsky mosaic check --dir <马赛克目录>")
 
     # --- 内部装配 ---

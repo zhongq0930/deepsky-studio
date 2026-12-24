@@ -17,7 +17,7 @@ def test_dual_roots_map_targets_to_vault_and_deliver_to_workspace(tmp_path):
     assert roots.targets == tmp_path / "vault" / "targets"
     assert roots.vault_stacks == tmp_path / "vault" / "stacks"
     assert roots.grouped == tmp_path / "ws" / "deliver" / "grouped"
-    assert roots.pi == tmp_path / "ws" / "deliver" / "pi"
+    assert roots.pi == tmp_path / "vault" / "deliver" / "pi"
     assert roots.stacks == tmp_path / "ws" / "stacks"
     assert roots.library_db == tmp_path / "data" / "library.db"
     assert roots.targets.is_dir() and roots.grouped.is_dir() and roots.stacks.is_dir()

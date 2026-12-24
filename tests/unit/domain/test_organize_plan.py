@@ -22,10 +22,21 @@ def frame(path: Path, target="M42", night="2026-12-19", device="seestar-s50",
     )
 
 
-def test_destination_uses_target_night_device(tmp_path):
+def test_destination_uses_target_device_night_group(tmp_path):
     source = tmp_path / "raw" / "a.fit"
     dest = destination_for(tmp_path, frame(source))
-    assert dest == tmp_path / "targets" / "M42" / "seestar-s50" / "2026-12-19" / "a.fit"
+    assert dest == (tmp_path / "targets" / "M42" / "seestar-s50" / "2026-12-19"
+                    / "HA_600s_g100_b2" / "a.fit")
+
+
+def test_destination_normalizes_missing_filter_gain_binning(tmp_path):
+    source = tmp_path / "raw" / "a.fit"
+    bare = ScannedFrame(
+        path=source, target="M42", panel=None, night="2026-12-19",
+        device="seestar-s50", filter="", exposure_s=600.0, gain=None,
+        binning=None, width=10, height=10)
+    dest = destination_for(tmp_path, bare)
+    assert dest.parent.name == "UNKNOWN_600s_g0_b1"
 
 
 def test_plan_moves_and_skips_already_placed(tmp_path):
@@ -35,8 +46,10 @@ def test_plan_moves_and_skips_already_placed(tmp_path):
 
     plan = build_plan([frame(source, size=10)], tmp_path)
     assert plan.total == 1
-    assert plan.actions[0].destination.parent.name == "2026-12-19"
-    assert plan.actions[0].destination.parent.parent.name == "seestar-s50"
+    assert plan.actions[0].destination.parent.name == "HA_600s_g100_b2"
+    assert plan.actions[0].destination.parent.parent.name == "2026-12-19"
+    assert plan.actions[0].destination.parent.parent.parent.name == "seestar-s50"
+    assert plan.actions[0].group == "HA_600s_g100_b2"
 
     placed = plan.actions[0].destination
     placed.parent.mkdir(parents=True)

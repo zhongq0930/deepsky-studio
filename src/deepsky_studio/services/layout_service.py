@@ -1,10 +1,15 @@
-"""旧布局迁移（第十期）：`targets/<目标>/sessions/<夜>_<机身>/` →
-`targets/<目标>/<机身>/<天文夜>/`。
+"""旧布局迁移（第十二期）：把旧目录里的帧搬到 `目标/机身/夜/组/`。
+
+支持两种旧布局：
+- 第三~九期：`targets/<目标>/sessions/<夜>_<机身>/`
+- 第十期：`targets/<目标>/<机身>/<夜>/`（帧直接放在夜目录）
 
 纪律：
-- 默认 dry-run；`--yes` 才移动目录；
-- 每个目录移动后立即写 JSONL 日志并更新 DB 的 frame/session 路径；
-- 目标已存在、同名冲突一律跳过并报告，不覆盖；
+- 默认 dry-run；`--yes` 才移动文件；
+- 组目录名由 FITS 头算出的 滤镜/曝光/gain/bin 决定（缺失值 UNKNOWN/0/1），
+  不从旧目录名猜测；非 FITS 文件保持原地并报告；
+- 每个文件移动后立即写 JSONL 日志，并按新路径更新 DB 的 frame 路径；
+  session 的 source_dir 更新到夜目录；
 - `--undo` 按日志逆序搬回，并把 DB 路径改回旧前缀。
 """
 from __future__ import annotations
@@ -16,11 +21,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..adapters.files import append_jsonl, read_jsonl
-from ..domain.organize import normalize_device, session_dir
+from ..domain.organize import group_dir, normalize_device, slug_for
 from .progress import is_cancelled
 from .progress import report as emit
 
 _NIGHT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(.+)$")
+_SLUG_RE = re.compile(r"^.+_[0-9.]+s_g[0-9.]+_b[0-9]+$")
+_FITS_SUFFIXES = {".fit", ".fits", ".fts"}
 
 
 @dataclass
@@ -30,11 +37,13 @@ class LayoutMove:
     target: str
     device: str
     night: str
-    files: int = 0
+    group: str = ""
+    files: int = 1
 
     def as_dict(self) -> dict:
         return {"old": str(self.old), "new": str(self.new), "target": self.target,
-                "device": self.device, "night": self.night, "files": self.files}
+                "device": self.device, "night": self.night,
+                "group": self.group, "files": self.files}
 
 
 @dataclass
@@ -79,36 +88,37 @@ class LayoutReport:
 
 
 class LayoutService:
-    def __init__(self, roots, frame_repo, session_repo):
+    def __init__(self, roots, frame_repo, session_repo, scanner=None):
         self._roots = roots
         self._frames = frame_repo
         self._sessions = session_repo
+        self._scanner = scanner
 
     def plan(self) -> LayoutPlan:
+        if self._scanner is None:
+            raise RuntimeError("旧布局迁移需要 FITS 头读取器（scanner）")
         plan = LayoutPlan(root=self._roots.targets)
-        base = self._roots.targets
-        if not base.exists():
-            return plan
-        for target_dir in sorted(p for p in base.iterdir() if p.is_dir()):
-            sessions_dir = target_dir / "sessions"
-            if not sessions_dir.is_dir():
-                continue
-            for old in sorted(p for p in sessions_dir.iterdir() if p.is_dir()):
-                parsed = _split_legacy_name(old.name)
-                if parsed is None:
-                    plan.skipped.append({"path": str(old),
-                                         "reason": "目录名不是 <夜>_<机身>"})
+        for old_dir, target, night, device in self._legacy_dirs(plan):
+            for path in sorted(p for p in old_dir.iterdir() if p.is_file()):
+                if path.suffix.lower() not in _FITS_SUFFIXES:
+                    plan.skipped.append({"path": str(path),
+                                         "reason": "非 FITS 文件，保持原地"})
                     continue
-                night, device = parsed
-                new = session_dir(self._roots.vault_root, target_dir.name, night, device)
-                move = LayoutMove(old=old, new=new, target=target_dir.name,
-                                  device=normalize_device(device), night=night,
-                                  files=sum(1 for p in old.rglob("*") if p.is_file()))
+                try:
+                    slug = slug_for(self._scanner.scan(path))
+                except Exception as exc:  # noqa: BLE001 - 单帧读不出头就跳过并报告
+                    plan.skipped.append({"path": str(path),
+                                         "reason": f"读取 FITS 头失败：{exc}"})
+                    continue
+                new = group_dir(self._roots.vault_root, target, night, device,
+                                slug) / path.name
                 if new.exists():
-                    plan.conflicts.append({"old": str(old), "new": str(new),
-                                           "reason": "目标目录已存在，不覆盖"})
-                else:
-                    plan.moves.append(move)
+                    plan.conflicts.append({"old": str(path), "new": str(new),
+                                           "reason": "目标文件已存在，不覆盖"})
+                    continue
+                plan.moves.append(LayoutMove(
+                    old=path, new=new, target=target,
+                    device=normalize_device(device), night=night, group=slug))
         return plan
 
     def apply(self, plan: LayoutPlan, dry_run: bool = True,
@@ -116,20 +126,21 @@ class LayoutService:
         report = LayoutReport(dry_run=dry_run)
         journal = None if dry_run else self._journal_path(now)
         total = len(plan.moves)
-        emit(progress, "layout", 0, total, "", f"开始迁移 {total} 个目录")
+        emit(progress, "layout", 0, total, "", f"开始迁移 {total} 个文件")
         processed = 0
+        session_prefixes: set[tuple[str, str]] = set()
         for move in plan.moves:
             if is_cancelled(cancel):
                 report.cancelled = True
                 break
+            processed += 1
             if move.new.exists():
                 report.conflicts += 1
-                report.errors.append({"path": str(move.old), "reason": "目标目录已存在"})
-                processed += 1
+                report.errors.append({"path": str(move.old),
+                                      "reason": "目标文件已存在"})
                 emit(progress, "layout", processed, total, move.old, "目标已存在，跳过")
                 continue
             if dry_run:
-                processed += 1
                 emit(progress, "layout", processed, total, move.old, "预演")
                 continue
             try:
@@ -137,67 +148,124 @@ class LayoutService:
                 shutil.move(str(move.old), str(move.new))
             except OSError as exc:
                 report.errors.append({"path": str(move.old), "reason": str(exc)})
-                processed += 1
                 emit(progress, "layout", processed, total, move.old, f"失败：{exc}")
                 continue
             if journal is not None:
                 append_jsonl(journal, move.as_dict())
-            self._update_db(move.old, move.new)
+            self._frames.replace_path_prefix(str(move.old), str(move.new))
+            prefix = (str(move.old.parent), str(move.new.parent.parent))
+            if prefix not in session_prefixes:
+                session_prefixes.add(prefix)
+                self._sessions.replace_source_prefix(prefix[0], prefix[1])
             report.moved += 1
             report.files += move.files
             report.moves.append(move.as_dict())
-            processed += 1
             emit(progress, "layout", processed, total, move.old, "已迁移")
         if not dry_run:
-            self._cleanup_sessions_dirs()
+            self._cleanup_empty_dirs()
             if report.moved:
                 report.journal = journal
-        message = "已取消（已迁移目录仍可按日志回滚）" if report.cancelled else "迁移完成"
+        message = ("已取消（已迁移文件仍可按日志回滚）" if report.cancelled
+                   else "迁移完成")
         emit(progress, "layout", processed, total, "", message)
         return report
 
-    def undo(self, journal: str | Path, now: datetime | None = None) -> LayoutReport:
+    def undo(self, journal: str | Path, now: datetime | None = None,
+             progress=None, cancel=None) -> LayoutReport:
         path = Path(journal)
         if not path.is_file():
             raise FileNotFoundError(f"迁移日志不存在：{path}")
+        entries = read_jsonl(path)
         report = LayoutReport(dry_run=False)
-        for entry in reversed(read_jsonl(path)):
+        total = len(entries)
+        emit(progress, "layout", 0, total, "", f"开始回滚 {total} 个文件")
+        processed = 0
+        session_prefixes: set[tuple[str, str]] = set()
+        for entry in reversed(entries):
+            if is_cancelled(cancel):
+                report.cancelled = True
+                break
+            processed += 1
             old = Path(entry["old"])
             new = Path(entry["new"])
             if old.exists():
                 report.conflicts += 1
-                report.errors.append({"path": str(old), "reason": "旧目录已被占用，无法回滚"})
+                report.errors.append({"path": str(old),
+                                      "reason": "旧位置已被占用，无法回滚"})
+                emit(progress, "layout", processed, total, old, "旧位置已占用，跳过")
                 continue
             if not new.exists():
-                report.errors.append({"path": str(new), "reason": "新目录不存在"})
+                report.errors.append({"path": str(new), "reason": "新位置文件不存在"})
+                emit(progress, "layout", processed, total, new, "文件不存在，跳过")
                 continue
             try:
                 old.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(new), str(old))
             except OSError as exc:
                 report.errors.append({"path": str(new), "reason": str(exc)})
+                emit(progress, "layout", processed, total, new, f"失败：{exc}")
                 continue
-            self._update_db(new, old)
+            self._frames.replace_path_prefix(str(new), str(old))
+            prefix = (str(new.parent.parent), str(old.parent))
+            if prefix not in session_prefixes:
+                session_prefixes.add(prefix)
+                self._sessions.replace_source_prefix(prefix[0], prefix[1])
             report.moved += 1
-            report.files += int(entry.get("files") or 0)
+            report.files += int(entry.get("files") or 1)
             report.moves.append({"old": str(new), "new": str(old),
                                  "target": entry.get("target"),
                                  "device": entry.get("device"),
-                                 "night": entry.get("night")})
+                                 "night": entry.get("night"),
+                                 "group": entry.get("group")})
+            emit(progress, "layout", processed, total, new, "已回滚")
+        self._cleanup_empty_dirs()
+        emit(progress, "layout", processed, total, "", "回滚完成")
         return report
 
-    def _update_db(self, old: Path, new: Path) -> None:
-        self._frames.replace_path_prefix(str(old), str(new))
-        self._sessions.replace_source_prefix(str(old), str(new))
+    # --- 内部 ---
+    def _legacy_dirs(self, plan: LayoutPlan):
+        """产出 (旧目录, 目标, 夜, 机身)；已是新布局的目录不再处理。"""
+        base = self._roots.targets
+        if not base.exists():
+            return []
+        found: list[tuple[Path, str, str, str]] = []
+        for target_dir in sorted(p for p in base.iterdir() if p.is_dir()):
+            if target_dir.name == "screen":
+                continue
+            sessions_dir = target_dir / "sessions"
+            if sessions_dir.is_dir():
+                for old in sorted(p for p in sessions_dir.iterdir() if p.is_dir()):
+                    parsed = _split_legacy_name(old.name)
+                    if parsed is None:
+                        plan.skipped.append({"path": str(old),
+                                             "reason": "目录名不是 <夜>_<机身>"})
+                        continue
+                    night, device = parsed
+                    found.append((old, target_dir.name, night, device))
+            for device_dir in sorted(p for p in target_dir.iterdir()
+                                     if p.is_dir() and p.name != "sessions"):
+                if _SLUG_RE.match(device_dir.name):
+                    continue
+                for night_dir in sorted(p for p in device_dir.iterdir() if p.is_dir()):
+                    if _SLUG_RE.match(night_dir.name):
+                        continue               # 组目录：已经是新布局
+                    files = [p for p in night_dir.iterdir() if p.is_file()]
+                    if any(p.suffix.lower() in _FITS_SUFFIXES for p in files):
+                        found.append((night_dir, target_dir.name, night_dir.name,
+                                      device_dir.name))
+        return found
 
-    def _cleanup_sessions_dirs(self) -> None:
+    def _cleanup_empty_dirs(self) -> None:
+        """自底向上删空目录，保留 vault/targets 与 screen。"""
         base = self._roots.targets
         if not base.exists():
             return
-        for sessions_dir in base.glob("*/sessions"):
+        for path in sorted(base.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            if path.name == "screen":
+                continue
             try:
-                if not any(sessions_dir.iterdir()):
-                    sessions_dir.rmdir()
+                if path.is_dir() and not path.is_symlink() and not any(path.iterdir()):
+                    path.rmdir()
             except OSError:
                 continue
 

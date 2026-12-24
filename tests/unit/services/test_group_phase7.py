@@ -75,7 +75,7 @@ def test_group_defaults_to_workspace_and_only_accepted_or_unscreened(tmp_path):
 
     group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_b2"
     assert group_dir.is_dir()
-    assert not (roots.vault_root / "deliver").exists()  # 不写 vault
+    assert not (roots.vault_root / "deliver" / "grouped").exists()  # 不写 vault
 
     with open(group_dir / "manifest.csv", encoding="utf-8-sig") as handle:
         rows = list(csv.DictReader(handle))

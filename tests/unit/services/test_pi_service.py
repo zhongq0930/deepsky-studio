@@ -24,17 +24,14 @@ PARAMS = {
 }
 
 
-def group_manifest(tmp_path: Path, device="seestar-s50", target="M42",
-                   slug="HA_600s_g100_b2") -> Path:
-    grouped = tmp_path / "data" / "deliver" / "grouped" / target / device / slug
+def organized_group(tmp_path: Path, device="seestar-s50", target="M42",
+                    slug="HA_600s_g100_b2", frames=3) -> Path:
+    """整理后的组目录：targets/<目标>/<机身>/<夜>/<组>/（不再需要 group 产物）。"""
+    grouped = (tmp_path / "data" / "targets" / target / device
+               / "2026-12-19" / slug)
     grouped.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "schema_version": 1, "kind": "GROUP_MANIFEST",
-        "target": target, "device": device, "filter": "HA",
-        "exposure_s": 600.0, "gain": 100.0, "binning": 2,
-        "slug": slug, "total_frames": 3,
-    }
-    (grouped / "manifest.json").write_text(json.dumps(payload), encoding="utf-8")
+    for index in range(frames):
+        (grouped / f"f{index}.fit").write_bytes(b"x")
     return grouped
 
 
@@ -49,7 +46,7 @@ def output_path(roots, target="M42", slug="HA_600s_g100_b2") -> Path:
 
 
 def test_dry_run_lists_commands_without_writing_ledger(tmp_path):
-    group_manifest(tmp_path)
+    organized_group(tmp_path)
     service = make_service(tmp_path)
     report = service.run(dry_run=True)
     assert report.dry_run and len(report.planned) == 1
@@ -60,7 +57,7 @@ def test_dry_run_lists_commands_without_writing_ledger(tmp_path):
 
 
 def test_run_marks_done_when_expected_output_exists(tmp_path):
-    group_manifest(tmp_path)
+    organized_group(tmp_path)
     expected = output_path(DataRoots.resolve(tmp_path / "data"))
 
     def runner(argv, timeout):
@@ -79,7 +76,7 @@ def test_run_marks_done_when_expected_output_exists(tmp_path):
 
 
 def test_missing_expected_output_marks_failed_and_retry(tmp_path):
-    group_manifest(tmp_path)
+    organized_group(tmp_path)
     expected = output_path(DataRoots.resolve(tmp_path / "data"))
 
     service = make_service(tmp_path, runner=lambda argv, timeout: 0)
@@ -103,7 +100,7 @@ def test_missing_expected_output_marks_failed_and_retry(tmp_path):
 
 
 def test_nonzero_exit_marks_failed(tmp_path):
-    group_manifest(tmp_path)
+    organized_group(tmp_path)
     service = make_service(tmp_path, runner=lambda argv, timeout: 3)
     report = service.run(dry_run=False)
     assert report.counts["FAILED"] == 1
@@ -111,7 +108,7 @@ def test_nonzero_exit_marks_failed(tmp_path):
 
 
 def test_unknown_device_params_are_rejected(tmp_path):
-    group_manifest(tmp_path, device="s30")
+    organized_group(tmp_path, device="s30")
     service = make_service(tmp_path)
     with pytest.raises(ParamError):
         service.run(dry_run=True)

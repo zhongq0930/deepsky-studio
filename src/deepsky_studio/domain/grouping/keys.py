@@ -27,14 +27,24 @@ def _fmt_exposure(value: float) -> str:
 
 
 def _fmt_gain(value: float | None) -> str:
+    """缺失 gain 归一为 0（第十二期）：目录名不再出现 NA。"""
     if value is None:
-        return "NA"
+        return "0"
     number = float(value)
     return str(int(number)) if number == int(number) else f"{number:g}"
 
 
 def _fmt_binning(value: int | None) -> str:
-    return "NA" if value is None else str(int(value))
+    """缺失 binning 归一为 1（第十二期）。"""
+    return "1" if value is None else str(int(value))
+
+
+def group_slug(filter_name: object, exposure_s: float,
+               gain: float | None, binning: int | None) -> str:
+    """组目录名：`<滤镜>_<曝光>s_g<gain>_b<bin>`，缺失值用 UNKNOWN/0/1。"""
+    name = str(filter_name or "").strip() or "UNKNOWN"
+    return (f"{name}_{_fmt_exposure(exposure_s)}s"
+            f"_g{_fmt_gain(gain)}_b{_fmt_binning(binning)}")
 
 
 @dataclass(frozen=True, order=True)
@@ -49,8 +59,7 @@ class GroupKey:
 
     @property
     def slug(self) -> str:
-        return (f"{self.filter}_{_fmt_exposure(self.exposure_s)}s"
-                f"_g{_fmt_gain(self.gain)}_b{_fmt_binning(self.binning)}")
+        return group_slug(self.filter, self.exposure_s, self.gain, self.binning)
 
     @property
     def rel_dir(self) -> str:

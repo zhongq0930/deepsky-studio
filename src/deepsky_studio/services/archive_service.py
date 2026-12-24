@@ -133,7 +133,13 @@ class ArchiveService:
             return
         for path in sorted(p for p in source_root.rglob("*") if p.is_file()):
             relative = path.relative_to(source_root)
-            destination = self._roots.vault_stacks / relative
+            # 第十二期：master 归档到 vault/targets/<目标>/stacks/（相对路径含 机身/目标/组）。
+            parts = relative.parts
+            if len(parts) >= 2:
+                target, rest = parts[1], (parts[0],) + parts[2:]
+            else:
+                target, rest = "UNKNOWN", parts
+            destination = self._roots.target_stacks(target).joinpath(*rest)
             if destination.is_file() and destination.stat().st_size != path.stat().st_size:
                 report.errors.append(f"master 尺寸不一致，拒绝覆盖：{destination}")
                 continue

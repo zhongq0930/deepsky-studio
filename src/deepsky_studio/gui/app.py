@@ -20,14 +20,12 @@ from .pages import (
     AdvancedPage,
     OrganizePage,
     ScreenPage,
-    build_channels_page,
     build_config_page,
-    build_library_page,
     build_plan_page,
-    build_reshoot_page,
+    build_progress_page,
 )
 
-PAGE_TITLES = ("素材整理", "筛片", "计划", "进度通道", "素材库", "补拍清单", "高级", "配置")
+PAGE_TITLES = ("素材整理", "筛片", "进度", "计划", "配置", "高级")
 
 
 class SetupWizard(QWizard):
@@ -97,12 +95,10 @@ class MainWindow(QMainWindow):
         self.pages = {
             "素材整理": OrganizePage(facade),
             "筛片": ScreenPage(facade),
+            "进度": build_progress_page(facade),
             "计划": build_plan_page(facade),
-            "进度通道": build_channels_page(facade),
-            "素材库": build_library_page(facade),
-            "补拍清单": build_reshoot_page(facade),
-            "高级": AdvancedPage(facade),
             "配置": build_config_page(facade),
+            "高级": AdvancedPage(facade),
         }
         self.tabs = QTabWidget()
         for title in PAGE_TITLES:

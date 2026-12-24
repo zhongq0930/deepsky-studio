@@ -25,22 +25,47 @@ deepsky organize --dir D:\Seestar --yes      # 确认执行，写 logs/organize-
 deepsky organize --undo data/logs/organize-20261222-181500.jsonl
 ```
 
-落位规则（第十期）：`targets/<目标>/<机身>/<天文夜>/<原文件名>`。
-目标/夜/机身来自 FITS 头（`OBJECT`/`DATE-OBS`/`INSTRUME`），`--device` 可强制覆盖。
-同名不同尺寸不会覆盖，列在「冲突」里。
+落位规则（0.5.0）：`targets/<目标>/<机身>/<天文夜>/<滤镜>_<曝光>s_g<gain>_b<bin>/<原文件名>`。
+目标/夜/机身来自 FITS 头（`OBJECT`/`DATE-OBS`/`INSTRUME`），`--device` 可强制覆盖；
+滤镜/gain/bin 缺失时分别归一到 `UNKNOWN`/`0`/`1`。机身与天文夜始终是独立层级，
+目录名里不会再出现 `<夜>_<机身>`。同名不同尺寸不会覆盖，列在「冲突」里。
+主链路只有两个根：源目录（每次整理时指定）+ vault。
 
-旧布局 `targets/<目标>/sessions/<夜>_<机身>/` 仍可读；迁移命令：
+旧布局 `targets/<目标>/sessions/<夜>_<机身>/` 与 0.4.0 布局
+`targets/<目标>/<机身>/<夜>/` 都仍可读；迁移会把其中的帧按 FITS 头搬进新的组目录：
 
 ```bash
-deepsky layout migrate                 # dry-run：列出目录与文件数
+deepsky layout migrate                 # dry-run：列出 文件 → 夜/组 的目标与数量
 deepsky layout migrate --yes           # 执行，写 logs/layout-*.jsonl 并更新 DB 路径
 deepsky layout migrate --undo data/logs/layout-20261225-101500.jsonl
 ```
 
+非 FITS 文件保持原地并在报告里列出（不猜测归属）。
+
+## 二·五、库路径体检与重新定位（新增）
+
+```bash
+deepsky path check                     # 体检：vault 是否存在、缺失多少路径、只读/云占位
+deepsky path rebase --old D:\old --new E:\new              # dry-run：命中数量 + 示例
+deepsky path rebase --old D:\old --new E:\new --yes        # 写库 + JSONL 日志
+deepsky path undo --journal data/logs/path-rebase-*.jsonl  # 回滚
+```
+
+- 已有数据库但 vault 不存在时，`path check` 直接失败（退出码 1），**不会自动新建空 vault**；
+- 体检会统计 DB 里不存在的 session / frame 路径数量与示例，并抽样检查只读属性与云占位；
+- `path rebase` 只替换根前缀并更新 `frame.file_path/vault_path/workspace_path` 与
+  `session.source_dir`，子目录改名只列成「候选」报告，不改名、不猜测。
+
+GUI 的「素材整理」「配置」页都有「检查库路径」和「重新定位根目录…」：
+后者先预览命中数量，确认后写库，并把主链路 vault 切到新根。
+
 GUI 的「素材整理」「配置」页都有「迁移旧目录…」按钮（先预览再确认）和「撤销迁移」；
 「配置」页另有「清理 workspace…」，删除前会提示「已删除不可恢复」，并显示进度、可取消。
 
-## 三、分组
+## 三、分组（可选高级入口）
+
+`group` 已从主链路与 GUI 主页面移出：整理后的 `targets/<目标>/<机身>/<夜>/<组>/`
+就是 WBPP 的输入，`manifest.json`/硬链接交付包不再是 WBPP 前置。
 
 ```bash
 deepsky group --dir data/targets --device seestar-s50
@@ -63,7 +88,7 @@ devices:
   seestar-s50:
     executable: PixInsight
     arguments: ["-r={output_dir}/wbpp.js", "--filter={filter}"]
-    output_dir: "{data_root}/deliver/pi/{device}/{target}/{group}"
+    output_dir: "{data_root}/targets/{target}/stacks/{device}/{group}"
     expected_outputs: ["{output_dir}/master/masterLight_BIN-{binning}_WCS_{filter}.xisf"]
 ```
 
@@ -71,9 +96,12 @@ devices:
 deepsky pi                    # dry-run：列出命令与输出目录
 deepsky pi --run              # 真正执行
 deepsky pi --run --retry-failed
+deepsky pi --run --output E:\pi-out    # 批次输出改到别处（默认 vault）
 ```
 
-账本：`deliver/pi/<机身>/ledger.json`。预期输出缺失即判 FAILED；
+`pi` 直接读整理后的组目录 `targets/<目标>/<机身>/<夜>/<组>/`，不依赖 `group` 产物；
+需要旧行为时仍可 `--grouped-root` 指定 manifest 根。输出根默认 vault，账本：
+`vault/deliver/pi/<机身>/ledger.json`。预期输出缺失即判 FAILED；
 型号隔离断言失败会直接报错，不会跑出串型号的批次。
 
 ## 五、马赛克
@@ -126,17 +154,18 @@ deepsky-gui --data-root ./data
 # 或 python -m deepsky_studio.gui
 ```
 
-八个标签页：素材整理、筛片、计划、进度通道、素材库、补拍清单、高级、配置；
+六个标签页：素材整理、筛片、进度、计划、配置、高级；
 首次运行弹向导（站点、设备、星表）。无显示环境可用 `QT_QPA_PLATFORM=offscreen` 做冒烟。
 
 ### 主链路：整理 → 外部筛片 → 回填 → 进度
 
 1. **素材整理**
-   - 先选择 **vault**（云同步目录）与 **workspace**（本地临时目录），点「保存路径到配置」；
-     配置会写入数据库，下一次启动自动沿用；「配置」页也能改同样的两个路径。
+   - 主链路只有 **源目录 + vault** 两个根：先选择 **vault** 并点「保存 vault 到配置」；
+     配置会写入数据库，下一次启动自动沿用；「配置」页也能改同样的路径。
      未配置时页面会提示，且「确认执行」会被拦住，避免误用默认数据根。
-   - 选源目录与机身，点「预览」：显示目标、夜、机身、将移动帧数与冲突；
-   - 执行前会预检：源目录可读、vault/workspace 可写、源与 vault 不重叠、路径长度合法，
+     旧配置里的 workspace 会被忽略（不再要求）。
+   - 选源目录与机身，点「预览」：显示目标、机身、夜、组、将移动帧数与冲突；
+   - 执行前会预检：源目录可读、vault 可写、源与 vault 不重叠、路径长度合法，
      并抽样检查只读/被占用/云占位文件。问题会带具体路径与建议，例如：
      ```
      [文件只读，移动会失败] D:\shots\a.fit
@@ -146,11 +175,14 @@ deepsky-gui --data-root ./data
      ```
    - 源目录与 vault 相同、或 vault 在源目录内时，默认移动会被阻止；
      请改用「仅入库/索引」或换目录。
-   - 「确认执行」把素材移动到 `vault/targets/<目标>/<机身>/<天文夜>/`；
+   - 「确认执行」把素材移动到
+     `vault/targets/<目标>/<机身>/<天文夜>/<滤镜>_<曝光>s_g<gain>_b<bin>/`；
      勾选「整理后自动入库/索引」会同时写库并匹配计划槽；
    - 「仅入库/索引」不移动文件，只索引已有素材；
    - 「撤销上次整理」按 `logs/organize-*.jsonl` 把文件搬回原目录；
      部分文件移动失败时，已移动清单与日志仍保留，可直接撤销。
+   - 「检查库路径」显示 vault 是否存在、缺失路径数量与示例；vault 被搬走时
+     不会自动新建空 vault，改用「配置」页的「重新定位根目录…」。
 
 2. **筛片**
    - 「导出筛片清单」写 `vault/targets/screen/screen_input.csv`，列为
@@ -161,18 +193,20 @@ deepsky-gui --data-root ./data
      结果归档为 `screen/screen_result.csv`；
    - 勾选「回填时删除判废帧」会先预演数量，再弹确认框（文案明确「已删除不可恢复」）；
      确认后删文件并标 `DELETED`，执行中可取消，取消后报告已删除数量。
-   - 已分组的用户可用「一键批量筛片」调用 `pi-subframe --all`（可选，非主链路）。
+   - 批量筛片（`pi-subframe --all`）已移到「高级」页，可选、非主链路。
 
-3. **计划 / 进度 / 补拍**
+3. **计划 / 进度**
    - 计划页：预览（dry-run）、应用到计划、导出 CSV/JSON/PNG；
-   - 进度通道页显示累计有效积分与缺口汇总；
-   - 补拍清单页按最小缺口过滤，可一键标记「需补拍」。
+   - 进度页显示累计有效积分与缺口汇总，可按最小缺口一键标记「需补拍」。
 
-4. **高级（可选）**
-   - 分组与 WBPP 账本预览；马赛克仍用 CLI `deepsky mosaic check`。
-   - 主链路不需要 group/pi，也不要求先生成硬链接交付包。
+4. **配置**
+   - vault 路径、「检查库路径」、「重新定位根目录…」、迁移旧目录、撤销迁移、清理 workspace。
 
-### 进度与取消（第十一期）
+5. **高级（可选）**
+   - WBPP 批量筛片、WBPP 账本预览；马赛克仍用 CLI `deepsky mosaic check`。
+   - 主链路不需要 group，也不要求先生成硬链接交付包。
+
+### 进度与取消（0.4.1）
 
 四个会动文件的操作都有真实进度，service 层统一用
 `ProgressEvent(phase, processed, total, current_path, message)` 回调，CLI 与 GUI 共用同一套服务：
@@ -180,7 +214,7 @@ deepsky-gui --data-root ./data
 | 操作 | phase | 总量来源 |
 | --- | --- | --- |
 | 素材整理 | `organize`（入库阶段 `index`） | 先预扫描出的落位动作数 |
-| 旧目录迁移 | `layout` | 预扫描出的待迁移目录数 |
+| 旧目录迁移 | `layout` | 预扫描出的待迁移文件数（按组落位） |
 | 回填/删除判废帧 | `cull` | 筛片清单里的帧数 |
 | 清理 workspace | `clean` | 先 rglob 预扫描出的文件数 |
 

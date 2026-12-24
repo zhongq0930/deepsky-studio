@@ -78,7 +78,8 @@ class ScreeningService:
         target = Path(destination) if destination else self._roots.screen / "screen_result.csv"
         target.parent.mkdir(parents=True, exist_ok=True)
         VerdictManifest.load(source)
-        shutil.copy2(source, target)
+        if source.resolve() != target.resolve():
+            shutil.copy2(source, target)
         return target
 
     def backfill(self, report_path: str | Path, delete_rejected: bool = False,

@@ -58,6 +58,13 @@ class FakeScanner:
     def scan_tree(self, root, recursive=True):
         return list(self.frames)
 
+    def scan(self, path):
+        return ScannedFrame(
+            path=Path(path), target="M42", panel=None, night="2026-12-19",
+            device="seestar-s50", filter="HA", exposure_s=600.0, gain=100.0,
+            binning=2, width=1080, height=1920, size_bytes=1,
+        )
+
 
 @pytest.fixture()
 def env(tmp_path):
@@ -148,7 +155,8 @@ def test_layout_progress_and_cancel_keep_journal(env):
         legacy = roots.legacy_session_dir("M42", night, device)
         legacy.mkdir(parents=True, exist_ok=True)
         (legacy / "a.fit").write_bytes(b"x")
-    service = LayoutService(roots, FrameRepo(db), SessionRepo(db))
+    service = LayoutService(roots, FrameRepo(db), SessionRepo(db),
+                            scanner=FakeScanner([]))
     plan = service.plan()
     assert len(plan.moves) == 2
 

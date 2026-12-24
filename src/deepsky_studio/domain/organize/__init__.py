@@ -6,11 +6,13 @@ from .layout import (
     OrganizePlan,
     build_plan,
     destination_for,
+    group_dir,
     invert_actions,
     legacy_session_dir,
     normalize_device,
     safe_component,
     session_dir,
+    slug_for,
 )
 
 __all__ = [
@@ -21,9 +23,11 @@ __all__ = [
     "OrganizePlan",
     "build_plan",
     "destination_for",
+    "group_dir",
     "invert_actions",
     "legacy_session_dir",
     "normalize_device",
     "safe_component",
     "session_dir",
+    "slug_for",
 ]

@@ -50,7 +50,7 @@ def add_workspace_frame(roots, db, session_id, name="a.fit"):
     return fid, vault_path, workspace_path
 
 
-def add_master(roots, name="M42/master.xisf"):
+def add_master(roots, name="seestar-s50/M42/master.xisf"):
     path = roots.stacks / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"master")
@@ -66,7 +66,8 @@ def test_archive_dry_run_changes_nothing(env):
 
     assert report.dry_run and report.frames == 1 and report.frames_copied == 1
     assert workspace_path.is_file() and not vault_path.exists()
-    assert master.is_file() and not (roots.vault_stacks / "M42" / "master.xisf").exists()
+    archived = roots.target_stacks("M42") / "seestar-s50" / "master.xisf"
+    assert master.is_file() and not archived.exists()
 
 
 def test_archive_moves_frames_and_masters_to_vault(env):
@@ -79,7 +80,8 @@ def test_archive_moves_frames_and_masters_to_vault(env):
     assert report.ok
     assert report.frames_archived == 1 and report.masters_removed == 1
     assert vault_path.is_file() and not workspace_path.exists()
-    assert (roots.vault_stacks / "M42" / "master.xisf").is_file() and not master.exists()
+    archived = roots.target_stacks("M42") / "seestar-s50" / "master.xisf"
+    assert archived.is_file() and not master.exists()
     assert report.log is not None and report.log.is_file()
 
     row = FrameRepo(db).get(fid)

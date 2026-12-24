@@ -1,8 +1,9 @@
 """organize 服务：扫描 → 生成落位计划 → 确认后执行 → 按日志回滚。
 
-纪律（第七期）：
-- 落位目录只在 vault 内：`<vault_root>/targets/<目标>/<机身>/<天文夜>/`，
-  默认 dry-run，`--yes` 才移动，绝不把素材移出 vault；
+纪律（第十二期）：
+- 落位目录只在 vault 内：`<vault_root>/targets/<目标>/<机身>/<天文夜>/<组>/`，
+  组目录名 `<滤镜>_<曝光>s_g<gain>_b<bin>`（缺失值 UNKNOWN/0/1）；
+- 默认 dry-run，`--yes` 才移动，绝不把素材移出 vault；
 - `--in-place` / `--index-only` 只入库不改文件（in-place 要求素材已在 vault 内）；
 - 每次执行写 JSONL 日志（data_root/logs/organize-<时间>.jsonl），undo 按日志逆序搬回；
 - 目标冲突（同名不同尺寸）一律不覆盖，进冲突清单。
@@ -14,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..adapters.files import append_jsonl, move_file, read_jsonl
-from ..domain.organize import OrganizePlan, build_plan, invert_actions
+from ..domain.organize import OrganizePlan, build_plan, invert_actions, slug_for
 from .progress import is_cancelled
 from .progress import report as emit
 
@@ -72,16 +73,16 @@ class OrganizeService:
         return len(self._scanner.scan_tree(source, recursive=recursive))
 
     def preview(self, source: str | Path, recursive: bool = True) -> dict:
-        """GUI 预览：一次扫描，同时给出落位计划与 目标×夜×机身 汇总。"""
+        """GUI 预览：一次扫描，同时给出落位计划与 目标×机身×夜×组 汇总。"""
         frames = self._scanner.scan_tree(source, recursive=recursive)
         plan = build_plan(frames, self._roots.vault_root, source_root=source)
-        buckets: dict[tuple[str, str, str], int] = {}
+        buckets: dict[tuple[str, str, str, str], int] = {}
         for frame in frames:
             key = (frame.target or "UNKNOWN", frame.night or "UNKNOWN_NIGHT",
-                   frame.device or "unknown-device")
+                   frame.device or "unknown-device", slug_for(frame))
             buckets[key] = buckets.get(key, 0) + 1
-        rows = [{"target": t, "night": n, "device": d, "frames": c}
-                for (t, n, d), c in sorted(buckets.items())]
+        rows = [{"target": t, "night": n, "device": d, "group": g, "frames": c}
+                for (t, n, d, g), c in sorted(buckets.items())]
         return {"plan": plan, "counts": plan.counts(), "groups": rows,
                 "source": str(Path(source))}
 

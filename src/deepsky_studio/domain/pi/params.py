@@ -159,9 +159,10 @@ def format_template(template: str, context: dict, where: str = "模板") -> str:
 def build_command(params: PiParams, group: PiGroup, data_root: str | Path) -> PiCommand:
     profile = params.profile(group.device)
     data_root_path = Path(data_root)
-    # 第七期：批次账本留在 deliver/pi，master 允许直接写 stacks/<机身>（由 archive 归档）。
+    # 第十二期：批次账本留在 deliver/pi，master 直接写 targets/<目标>/stacks/<机身>。
     device_roots = (
         data_root_path / "deliver" / "pi" / group.device,
+        data_root_path / "targets" / group.target / "stacks" / group.device,
         data_root_path / "stacks" / group.device,
     )
     raw_output = format_template(profile.output_dir, _context(group, data_root_path, ""),

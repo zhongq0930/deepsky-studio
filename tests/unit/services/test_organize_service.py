@@ -41,7 +41,9 @@ def test_apply_moves_files_and_undo_restores(tmp_path):
     report = service.apply(plan)
     assert report.moved == 2
     assert not first.exists() and not second.exists()
-    assert (roots.targets / "M42" / "seestar-s50" / "2026-12-19" / "a.fit").is_file()
+    group = "HA_600s_g100_b2"
+    assert (roots.targets / "M42" / "seestar-s50" / "2026-12-19" / group
+            / "a.fit").is_file()
     assert report.journal is not None and report.journal.is_file()
 
     undo = service.undo(report.journal)
@@ -57,7 +59,8 @@ def test_apply_does_not_overwrite_existing_destination(tmp_path):
     source = raw / "a.fit"
     source.write_bytes(b"aaa")
 
-    destination = roots.targets / "M42" / "seestar-s50" / "2026-12-19" / "a.fit"
+    destination = (roots.targets / "M42" / "seestar-s50" / "2026-12-19"
+                   / "HA_600s_g100_b2" / "a.fit")
     destination.parent.mkdir(parents=True)
     destination.write_bytes(b"occupier")
 

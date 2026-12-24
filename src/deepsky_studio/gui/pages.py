@@ -113,6 +113,56 @@ def _run_progress(parent, title: str, task) -> dict:
     return data
 
 
+def _path_check_text(data: dict) -> str:
+    """把 path check 结果压成可读文本（含缺失示例与建议）。"""
+    lines = [
+        f"数据库：{data['db_path']}（{'存在' if data['db_exists'] else '尚未创建'}）",
+        f"vault：{data['vault_root']}（{'存在' if data['vault_exists'] else '不存在'}）",
+        f"session 路径缺失 {data['sessions_missing']}/{data['sessions']}；"
+        f"帧路径缺失 {data['frames_missing']}/{data['frames']}",
+    ]
+    for example in data.get("examples") or []:
+        lines.append(f"  [缺失] {example}")
+    for issue in data.get("issues") or []:
+        lines.append(f"  [{issue['message']}] {issue['path']}")
+        if issue.get("hint"):
+            lines.append(f"    建议：{issue['hint']}")
+    if not data.get("issues"):
+        lines.append("路径检查通过。")
+    return "\n".join(lines)
+
+
+def _rebase_roots(parent, facade, status: QLabel) -> None:
+    """重新定位根目录：先预览命中数量，再确认写库。"""
+    current = facade.roots.vault_root
+    new_root = QFileDialog.getExistingDirectory(
+        parent, "选择新的 vault 根目录（旧根的父目录也可）", str(current.parent))
+    if not new_root:
+        return
+    try:
+        preview = facade.path_rebase_preview(str(current), new_root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        status.setText(f"重新定位失败：{exc}")
+        return
+    text = (f"旧根：{preview['old']}\n新根：{preview['new']}\n"
+            f"命中 session {preview['sessions']} 条；帧 {preview['frames']} 条")
+    if preview.get("renamed_candidates"):
+        text += f"\n子目录可能改名（仅报告）：{len(preview['renamed_candidates'])} 条"
+    status.setText(text)
+    if not _confirm(parent, "重新定位根目录",
+                    f"{text}\n\n只替换路径前缀并更新数据库（不改名、不移动文件）。\n继续？"):
+        return
+    try:
+        payload = facade.path_rebase_apply(str(current), new_root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        status.setText(f"重新定位失败：{exc}")
+        return
+    status.setText(
+        f"已更新数据库：帧 {payload['frames']} 条；session {payload['sessions']} 条\n"
+        f"日志：{payload['journal']}\n"
+        f"vault 已指向：{payload['new']}（请重新加载页面以刷新路径）")
+
+
 def _migrate_layout(parent, facade, status: QLabel) -> None:
     """旧布局迁移：先预览，再确认执行（执行阶段走后台线程 + 进度条）。"""
     data = facade.layout_preview()
@@ -122,7 +172,7 @@ def _migrate_layout(parent, facade, status: QLabel) -> None:
         return
     preview = "\n".join(f"  {move['old']} -> {move['new']}"
                         for move in data["moves"][:5])
-    status.setText(f"待迁移 {counts['move']} 个目录 / {counts['files']} 个文件；"
+    status.setText(f"待迁移 {counts['files']} 个文件；"
                    f"冲突 {counts['conflict']}\n{preview}")
     if not _confirm(parent, "迁移旧目录",
                     f"将把 {counts['move']} 个旧目录迁到 目标/机身/夜 布局，"
@@ -133,9 +183,9 @@ def _migrate_layout(parent, facade, status: QLabel) -> None:
     except RuntimeError as exc:
         status.setText(f"迁移失败：{exc}")
         return
-    text = f"已迁移 {report['moved']} 个目录 / {report['files']} 个文件；日志：{report['journal']}"
+    text = f"已迁移 {report['files']} 个文件；日志：{report['journal']}"
     if report.get("cancelled"):
-        text += "\n已取消（已迁移目录仍可按日志回滚）"
+        text += "\n已取消（已迁移文件仍可按日志回滚）"
     if report["errors"]:
         text += "\n失败：\n" + "\n".join(
             f"  {error['path']}: {error['reason']}" for error in report["errors"][:5])
@@ -149,7 +199,9 @@ class OrganizePage(QWidget):
         self._facade = facade
         self._last_preflight: dict | None = None
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("素材整理：下载素材 → 整理到 vault（先预览，再确认执行）"))
+        layout.addWidget(QLabel(
+            "素材整理：下载素材 → 整理到 vault（先预览，再确认执行）\n"
+            "主链路只有两个根：源目录 + vault；落盘按 目标/机身/夜/组。"))
 
         form = QFormLayout()
         self.source_edit = QLineEdit()
@@ -168,15 +220,7 @@ class OrganizePage(QWidget):
         vault_row.addWidget(vault_browse)
         form.addRow("vault", vault_row)
 
-        self.workspace_edit = QLineEdit()
-        workspace_row = QHBoxLayout()
-        workspace_row.addWidget(self.workspace_edit, 1)
-        workspace_browse = QPushButton("选择…")
-        workspace_browse.clicked.connect(lambda: _pick_directory(self, self.workspace_edit))
-        workspace_row.addWidget(workspace_browse)
-        form.addRow("workspace", workspace_row)
-
-        self.save_roots_button = QPushButton("保存路径到配置")
+        self.save_roots_button = QPushButton("保存 vault 到配置")
         self.save_roots_button.clicked.connect(self.save_roots)
         form.addRow("", self.save_roots_button)
 
@@ -199,8 +243,14 @@ class OrganizePage(QWidget):
         self.layout_button = QPushButton("迁移旧目录…")
         self.layout_button.clicked.connect(
             lambda: _migrate_layout(self, self._facade, self.status))
-        for button in (self.preview_button, self.apply_button,
-                       self.undo_button, self.index_button, self.layout_button):
+        self.path_check_button = QPushButton("检查库路径")
+        self.path_check_button.clicked.connect(self.path_check)
+        self.rebase_button = QPushButton("重新定位根目录…")
+        self.rebase_button.clicked.connect(
+            lambda: _rebase_roots(self, self._facade, self.status))
+        for button in (self.preview_button, self.apply_button, self.undo_button,
+                       self.index_button, self.layout_button,
+                       self.path_check_button, self.rebase_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
         layout.addLayout(buttons)
@@ -209,8 +259,8 @@ class OrganizePage(QWidget):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
 
-        self.groups = QTableWidget(0, 4)
-        self.groups.setHorizontalHeaderLabels(["目标", "夜", "机身", "帧数"])
+        self.groups = QTableWidget(0, 5)
+        self.groups.setHorizontalHeaderLabels(["目标", "机身", "夜", "组", "帧数"])
         self.groups.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.groups.verticalHeader().setVisible(False)
         layout.addWidget(self.groups)
@@ -228,27 +278,35 @@ class OrganizePage(QWidget):
 
         settings = self._facade.storage_settings()
         self.vault_edit.setText(settings["vault_root"])
-        self.workspace_edit.setText(settings["workspace_root"])
-        if settings["configured"]:
+        if settings["vault_missing"]:
+            self.status.setText(
+                f"已配置的 vault 不存在：{settings['vault_root']}\n"
+                "不会自动新建空 vault；请用「检查库路径」确认，"
+                "或「重新定位根目录」把旧根指到新位置。")
+        elif settings["configured"]:
             self.status.setText(
                 f"vault：{settings['vault_root']}\n"
-                f"workspace：{settings['workspace_root']}\n"
                 f"筛片清单目录：{self._facade.roots.screen}")
         else:
             self.status.setText(
-                "尚未配置 vault / workspace。\n"
-                "请先选择两个目录并点「保存路径到配置」，再执行整理。")
+                "尚未配置 vault。\n请先选择 vault 目录并点「保存 vault 到配置」，再执行整理。")
 
     def save_roots(self) -> None:
         try:
-            settings = self._facade.save_storage_roots(
-                self.vault_edit.text().strip(), self.workspace_edit.text().strip())
+            settings = self._facade.save_vault_root(self.vault_edit.text().strip())
         except (OSError, ValueError) as exc:
-            self.status.setText(f"保存路径失败：\n{exc}")
-            _warn(self, f"保存路径失败：\n{exc}")
+            self.status.setText(f"保存 vault 失败：\n{exc}")
+            _warn(self, f"保存 vault 失败：\n{exc}")
             return
-        self.status.setText(f"已保存：vault={settings['vault_root']}\n"
-                            f"workspace={settings['workspace_root']}")
+        self.status.setText(f"已保存：vault={settings['vault_root']}")
+
+    def path_check(self) -> None:
+        try:
+            data = self._facade.path_check()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.status.setText(f"检查库路径失败：{exc}")
+            return
+        self.status.setText(_path_check_text(data))
 
     def _device(self) -> str:
         return self.device_combo.currentText()
@@ -266,7 +324,8 @@ class OrganizePage(QWidget):
         rows = data["groups"]
         self.groups.setRowCount(len(rows))
         for row_index, row in enumerate(rows):
-            for column_index, key in enumerate(("target", "night", "device", "frames")):
+            for column_index, key in enumerate(
+                    ("target", "device", "night", "group", "frames")):
                 self.groups.setItem(row_index, column_index,
                                     QTableWidgetItem(str(row[key])))
         counts = data["counts"] or {}
@@ -382,9 +441,7 @@ class ScreenPage(QWidget):
         self.export_button.clicked.connect(self.export_input)
         self.backfill_button = QPushButton("回填结果 CSV")
         self.backfill_button.clicked.connect(self.backfill)
-        self.pi_button = QPushButton("一键批量筛片（需已分组）")
-        self.pi_button.clicked.connect(self.pi_batch)
-        for button in (self.export_button, self.backfill_button, self.pi_button):
+        for button in (self.export_button, self.backfill_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
         layout.addLayout(buttons)
@@ -450,21 +507,7 @@ class ScreenPage(QWidget):
             text += f"\n删除日志：{data['log']}"
         self.status.setText(text)
 
-    def pi_batch(self) -> None:
-        try:
-            data = self._facade.screen_pi_subframe()
-        except (FileNotFoundError, RuntimeError, ValueError) as exc:
-            self.status.setText(f"批量筛片失败：{exc}")
-            return
-        if not data["groups"]:
-            self.status.setText("没有已分组素材；主链路不需要分组，可用外部筛片后直接回填。")
-            return
-        self.status.setText(
-            f"已生成批量脚本并调用 PI：{data['batch'].get('script')}\n"
-            f"组数 {data['batch'].get('groups')}；状态 {data['batch'].get('status')}")
 
-
-# --- 计划 ---
 class PlanPage(QWidget):
     def __init__(self, facade, parent=None):
         super().__init__(parent)
@@ -572,9 +615,12 @@ class PlanPage(QWidget):
 
 
 # --- 进度通道 / 素材库 / 补拍 ---
+
+
+# --- 进度（通道进度 + 补拍标记） ---
 class SummaryTablePage(TablePage):
-    def __init__(self, title, loader, columns, summary, subtitle=""):
-        super().__init__(title, loader, columns, subtitle=subtitle)
+    def __init__(self, title, loader, columns, summary, subtitle="", parent=None):
+        super().__init__(title, loader, columns, subtitle=subtitle, parent=parent)
         self._summary = summary
         self.summary_label = QLabel()
         self.layout().addWidget(self.summary_label)
@@ -585,35 +631,33 @@ class SummaryTablePage(TablePage):
         self.summary_label.setText("  ".join(f"{key}={value}" for key, value in data.items()))
 
 
-class ReshootPage(TablePage):
+class ProgressPage(SummaryTablePage):
     def __init__(self, facade, parent=None):
-        super().__init__("补拍清单", facade.reshoot_rows,
-                         ("target", "channel", "deficit_h", "gap_min", "last_shot"),
-                         parent=parent)
+        super().__init__(
+            "进度", facade.channel_rows,
+            ("target", "channel", "ideal_h", "accumulated_h", "gap_min", "last_shot"),
+            facade.channel_summary, parent=parent)
         self._facade = facade
         controls = QHBoxLayout()
         controls.addWidget(QLabel("最小缺口(分钟)"))
         self.gap_spin = QSpinBox()
         self.gap_spin.setRange(0, 100000)
         self.gap_spin.setValue(30)
-        self.gap_spin.valueChanged.connect(self.reload)
         controls.addWidget(self.gap_spin)
         self.apply_button = QPushButton("标记需补拍")
-        self.apply_button.clicked.connect(self.apply)
+        self.apply_button.clicked.connect(self.apply_reshoot)
         controls.addWidget(self.apply_button)
-        self.status = QLabel()
-        controls.addWidget(self.status)
+        self.reshoot_status = QLabel()
+        controls.addWidget(self.reshoot_status)
         controls.addStretch(1)
         self.layout().insertLayout(1, controls)
 
-    def reload(self) -> None:
-        self.set_rows(self._facade.reshoot_rows(self.gap_spin.value()))
-
-    def apply(self) -> None:
-        if not _confirm(self, "标记需补拍", "把清单里的目标标为「需补拍」？"):
+    def apply_reshoot(self) -> None:
+        if not _confirm(self, "标记需补拍", "把缺口清单里的目标标为「需补拍」？"):
             return
-        data = self._facade.reshoot_apply()
-        self.status.setText(f"已标记 {len(data['changed'])} 个目标（清单 {data['rows']} 行）")
+        data = self._facade.reshoot_apply(self.gap_spin.value())
+        self.reshoot_status.setText(
+            f"已标记 {len(data['changed'])} 个目标（清单 {data['rows']} 行）")
 
 
 # --- 高级（可选） ---
@@ -627,11 +671,11 @@ class AdvancedPage(QWidget):
         layout.addWidget(hint)
 
         buttons = QHBoxLayout()
-        self.group_button = QPushButton("分组预览（可选）")
-        self.group_button.clicked.connect(self.group_preview)
+        self.batch_button = QPushButton("WBPP 批量筛片（可选）")
+        self.batch_button.clicked.connect(self.pi_batch)
         self.pi_button = QPushButton("WBPP 账本预览（可选）")
         self.pi_button.clicked.connect(self.pi_preview)
-        buttons.addWidget(self.group_button)
+        buttons.addWidget(self.batch_button)
         buttons.addWidget(self.pi_button)
         buttons.addStretch(1)
         layout.addLayout(buttons)
@@ -644,14 +688,18 @@ class AdvancedPage(QWidget):
     def reload(self) -> None:
         pass
 
-    def group_preview(self) -> None:
+    def pi_batch(self) -> None:
         try:
-            data = self._facade.advanced_group_preview()
+            data = self._facade.screen_pi_subframe()
         except (FileNotFoundError, RuntimeError, ValueError) as exc:
-            self.status.setText(f"分组预览失败：{exc}")
+            self.status.setText(f"批量筛片失败：{exc}")
             return
-        self.status.setText("分组预览：" + "  ".join(
-            f"{key}={value}" for key, value in data.items()))
+        if not data["groups"]:
+            self.status.setText("没有整理后的组目录；先做素材整理，再回来批量筛片。")
+            return
+        self.status.setText(
+            f"已生成批量脚本并调用 PI：{data['batch'].get('script')}\n"
+            f"组数 {data['batch'].get('groups')}；状态 {data['batch'].get('status')}")
 
     def pi_preview(self) -> None:
         try:
@@ -660,7 +708,7 @@ class AdvancedPage(QWidget):
             self.status.setText(f"PI 账本预览失败：{exc}")
             return
         if not data["devices"]:
-            self.status.setText("没有已分组素材，无法生成 WBPP 账本（可选步骤）。")
+            self.status.setText("没有可用的整理后组目录，无法生成 WBPP 账本（可选步骤）。")
             return
         self.status.setText("WBPP 账本：" + "；".join(
             f"{device}={info['groups']} 组（PENDING {info['pending']}）"
@@ -685,17 +733,20 @@ class ConfigPage(TablePage):
         vault_row.addWidget(vault_browse)
         form.addRow("vault", vault_row)
 
-        self.workspace_edit = QLineEdit()
-        workspace_row = QHBoxLayout()
-        workspace_row.addWidget(self.workspace_edit, 1)
-        workspace_browse = QPushButton("选择…")
-        workspace_browse.clicked.connect(lambda: _pick_directory(self, self.workspace_edit))
-        workspace_row.addWidget(workspace_browse)
-        form.addRow("workspace", workspace_row)
-
-        self.save_roots_button = QPushButton("保存路径到配置")
+        self.save_roots_button = QPushButton("保存 vault 到配置")
         self.save_roots_button.clicked.connect(self.save_roots)
         form.addRow("", self.save_roots_button)
+
+        path_row = QHBoxLayout()
+        self.path_check_button = QPushButton("检查库路径")
+        self.path_check_button.clicked.connect(self.path_check)
+        self.rebase_button = QPushButton("重新定位根目录…")
+        self.rebase_button.clicked.connect(
+            lambda: _rebase_roots(self, self._facade, self.roots_status))
+        path_row.addWidget(self.path_check_button)
+        path_row.addWidget(self.rebase_button)
+        path_row.addStretch(1)
+        form.addRow("库路径", path_row)
 
         migrate_row = QHBoxLayout()
         self.layout_button = QPushButton("迁移旧目录…")
@@ -720,21 +771,31 @@ class ConfigPage(TablePage):
         super().reload()
         settings = self._facade.storage_settings()
         self.vault_edit.setText(settings["vault_root"])
-        self.workspace_edit.setText(settings["workspace_root"])
-        self.roots_status.setText(
-            "已配置" if settings["configured"]
-            else "尚未配置：请选择 vault/workspace 并保存，整理页才允许执行移动。")
+        if settings["vault_missing"]:
+            self.roots_status.setText(
+                f"已配置的 vault 不存在：{settings['vault_root']}\n"
+                "不会自动新建；请「检查库路径」，或用「重新定位根目录…」指向新位置。")
+        else:
+            self.roots_status.setText(
+                "已配置" if settings["configured"]
+                else "尚未配置：请选择 vault 并保存，整理页才允许执行移动。")
+
+    def path_check(self) -> None:
+        try:
+            data = self._facade.path_check()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.roots_status.setText(f"检查库路径失败：{exc}")
+            return
+        self.roots_status.setText(_path_check_text(data))
 
     def save_roots(self) -> None:
         try:
-            settings = self._facade.save_storage_roots(
-                self.vault_edit.text().strip(), self.workspace_edit.text().strip())
+            settings = self._facade.save_vault_root(self.vault_edit.text().strip())
         except (OSError, ValueError) as exc:
             self.roots_status.setText(f"保存失败：\n{exc}")
             _warn(self, f"保存失败：\n{exc}")
             return
-        self.roots_status.setText(f"已保存：vault={settings['vault_root']}\n"
-                                  f"workspace={settings['workspace_root']}")
+        self.roots_status.setText(f"已保存：vault={settings['vault_root']}")
         super().reload()
 
     def undo_layout(self) -> None:
@@ -778,18 +839,5 @@ def build_plan_page(facade) -> PlanPage:
     return PlanPage(facade)
 
 
-def build_channels_page(facade) -> SummaryTablePage:
-    return SummaryTablePage(
-        "进度通道", facade.channel_rows,
-        ("target", "channel", "ideal_h", "accumulated_h", "gap_min", "last_shot"),
-        facade.channel_summary)
-
-
-def build_library_page(facade) -> TablePage:
-    return TablePage("素材库", facade.library_rows,
-                     ("session_id", "target", "night", "filter",
-                      "frames", "accepted", "effective_h"))
-
-
-def build_reshoot_page(facade) -> ReshootPage:
-    return ReshootPage(facade)
+def build_progress_page(facade) -> ProgressPage:
+    return ProgressPage(facade)

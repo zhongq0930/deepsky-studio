@@ -29,6 +29,8 @@ def write_fits(path: Path, value: int = 1) -> None:
     hdu.header["EXPTIME"] = 600.0
     hdu.header["DATE-OBS"] = "2026-12-19T15:00:00"
     hdu.header["INSTRUME"] = "seestar-s50"
+    hdu.header["GAIN"] = 100
+    hdu.header["BINNING"] = 2
     hdu.writeto(path, overwrite=True)
 
 
@@ -45,6 +47,10 @@ def env(tmp_path):
 
 def legacy_dir(roots) -> Path:
     return roots.legacy_session_dir("M42", "2026-12-19", "seestar-s50")
+
+
+def group_dir(roots, slug="HA_600s_g100_b2") -> Path:
+    return roots.group_dir("M42", "2026-12-19", "seestar-s50", slug)
 
 
 def test_new_session_dir_is_device_then_night(env):
@@ -106,13 +112,14 @@ def test_layout_migrate_dry_run_then_apply_then_undo(env):
     old = legacy_dir(roots)
     write_fits(old / "a.fit")
     session_id, frame_id = seed_db(roots, db)
-    service = LayoutService(roots, FrameRepo(db), SessionRepo(db))
+    service = LayoutService(roots, FrameRepo(db), SessionRepo(db),
+                            scanner=HeaderScanner())
 
     plan = service.plan()
     assert plan.counts()["move"] == 1
-    assert plan.moves[0].old == old
-    assert plan.moves[0].new == roots.session_dir("M42", "2026-12-19", "seestar-s50")
-    assert plan.moves[0].files == 1
+    assert plan.moves[0].old == old / "a.fit"
+    assert plan.moves[0].new == group_dir(roots) / "a.fit"
+    assert plan.moves[0].group == "HA_600s_g100_b2"
 
     dry = service.apply(plan, dry_run=True)
     assert dry.dry_run and dry.moved == 0
@@ -120,13 +127,13 @@ def test_layout_migrate_dry_run_then_apply_then_undo(env):
     assert FrameRepo(db).get(frame_id)["file_path"] == str(old / "a.fit")
 
     done = service.apply(plan, dry_run=False)
-    new = roots.session_dir("M42", "2026-12-19", "seestar-s50")
+    new = group_dir(roots)
     assert done.moved == 1 and done.files == 1 and done.journal.is_file()
-    assert not old.exists() and (new / "a.fit").is_file()
+    assert not (old / "a.fit").exists() and (new / "a.fit").is_file()
     frame = FrameRepo(db).get(frame_id)
     assert frame["file_path"] == str(new / "a.fit")
     assert frame["vault_path"] == str(new / "a.fit")
-    assert SessionRepo(db).get(session_id)["source_dir"] == str(new)
+    assert SessionRepo(db).get(session_id)["source_dir"] == str(new.parent)
     # 旧 sessions/ 空目录被清理
     assert not (roots.targets / "M42" / "sessions").exists()
 
@@ -141,16 +148,44 @@ def test_layout_migrate_conflict_does_not_overwrite(env):
     old = legacy_dir(roots)
     write_fits(old / "a.fit")
     seed_db(roots, db, with_frame=False)
-    new = roots.session_dir("M42", "2026-12-19", "seestar-s50")
+    new = group_dir(roots)
     new.mkdir(parents=True)
-    (new / "keep.fit").write_bytes(b"keep")
+    (new / "a.fit").write_bytes(b"keep")
 
-    plan = LayoutService(roots, FrameRepo(db), SessionRepo(db)).plan()
+    plan = LayoutService(roots, FrameRepo(db), SessionRepo(db),
+                         scanner=HeaderScanner()).plan()
 
     assert plan.counts()["move"] == 0
     assert plan.counts()["conflict"] == 1
-    assert (new / "keep.fit").read_bytes() == b"keep"
+    assert (new / "a.fit").read_bytes() == b"keep"
     assert (old / "a.fit").is_file()
+
+
+def test_layout_migrate_phase10_night_dir_to_group(env):
+    """第十期布局 目标/机身/夜/ 里的帧也要迁到 夜/组/。"""
+    roots, db = env
+    old = roots.session_dir("M42", "2026-12-19", "seestar-s50")
+    write_fits(old / "a.fit")
+    seed_db(roots, db, with_frame=False)
+
+    service = LayoutService(roots, FrameRepo(db), SessionRepo(db),
+                            scanner=HeaderScanner())
+    done = service.apply(service.plan(), dry_run=False)
+
+    assert done.moved == 1
+    assert (group_dir(roots) / "a.fit").is_file()
+    assert not (old / "a.fit").exists()
+
+
+def test_layout_reports_non_fits_without_moving(env):
+    roots, db = env
+    old = legacy_dir(roots)
+    old.mkdir(parents=True, exist_ok=True)
+    (old / "notes.txt").write_text("keep", encoding="utf-8")
+    plan = LayoutService(roots, FrameRepo(db), SessionRepo(db),
+                         scanner=HeaderScanner()).plan()
+    assert plan.counts()["move"] == 0
+    assert any("非 FITS" in item["reason"] for item in plan.skipped)
 
 
 def test_layout_names_contain_no_night_device_combo(env):

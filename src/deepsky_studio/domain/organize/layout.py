@@ -1,10 +1,12 @@
 """素材落位规则（纯函数，零 IO）。
 
-目录约定（第十期）：
+目录约定（第十二期：主链路直接按组落盘）：
 
-    <vault_root>/targets/<目标>/<机身>/<天文夜>/<原始文件名>
+    <vault_root>/targets/<目标>/<机身>/<天文夜>/<滤镜>_<曝光>s_g<gain>_b<bin>/<原文件名>
 
-旧布局 `targets/<目标>/sessions/<夜>_<机身>/` 仍可读，由
+机身与天文夜必须是独立层级，不得拼成 `<夜>_<机身>`。缺失滤镜/gain/bin 归一成
+`UNKNOWN`/`0`/`1`。旧布局 `targets/<目标>/<机身>/<夜>/`（第十期）与
+`targets/<目标>/sessions/<夜>_<机身>/`（第三~九期）仍可读，由
 `services/layout_service` 的 `deepsky layout migrate` 迁到新布局。
 这里只产出移动计划；执行、日志与回滚由 services/organize_service 负责。
 """
@@ -14,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..grouping.keys import group_slug
 from ..model.scan import ScannedFrame
 
 _BAD_NAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
@@ -36,8 +39,15 @@ def normalize_device(value: object) -> str:
     return text or UNKNOWN_DEVICE
 
 
+def group_dir(root: str | Path, target: str, night: str, device: str,
+              group: str) -> Path:
+    """组目录：目标/机身/夜/组（机身与夜各自独立层级）。"""
+    return (session_dir(root, target, night, device)
+            / safe_component(group))
+
+
 def session_dir(root: str | Path, target: str, night: str, device: str) -> Path:
-    """新布局：目标/机身/夜，夜是机身下的独立子层。"""
+    """夜目录：目标/机身/夜（夜是机身下的独立子层）。"""
     return (Path(root) / "targets" / safe_component(target)
             / safe_component(normalize_device(device)) / safe_component(night))
 
@@ -49,11 +59,15 @@ def legacy_session_dir(root: str | Path, target: str, night: str,
             / f"{safe_component(night)}_{safe_component(device)}")
 
 
+def slug_for(frame: ScannedFrame) -> str:
+    return group_slug(frame.filter, frame.exposure_s, frame.gain, frame.binning)
+
+
 def destination_for(root: str | Path, frame: ScannedFrame) -> Path:
     target = frame.target or UNKNOWN_TARGET
     night = frame.night or UNKNOWN_NIGHT
     device = normalize_device(frame.device)
-    return session_dir(root, target, night, device) / Path(frame.path).name
+    return group_dir(root, target, night, device, slug_for(frame)) / Path(frame.path).name
 
 
 @dataclass(frozen=True)
@@ -63,6 +77,7 @@ class MoveAction:
     target: str
     night: str
     device: str
+    group: str = ""
     size_bytes: int = 0
 
     def as_dict(self) -> dict:
@@ -72,6 +87,7 @@ class MoveAction:
             "target": self.target,
             "night": self.night,
             "device": self.device,
+            "group": self.group,
             "size_bytes": self.size_bytes,
         }
 
@@ -81,6 +97,7 @@ class MoveAction:
             source=Path(data["source"]), destination=Path(data["destination"]),
             target=str(data.get("target") or ""), night=str(data.get("night") or ""),
             device=str(data.get("device") or ""),
+            group=str(data.get("group") or ""),
             size_bytes=int(data.get("size_bytes") or 0),
         )
 
@@ -122,7 +139,7 @@ class OrganizePlan:
 
 def build_plan(frames: list[ScannedFrame], root: str | Path,
                source_root: str | Path | None = None) -> OrganizePlan:
-    """按目标/夜/机身生成落位计划；重名同尺寸算重复，异尺寸算冲突。"""
+    """按目标/机身/夜/组生成落位计划；重名同尺寸算重复，异尺寸算冲突。"""
     root_path = Path(root)
     plan = OrganizePlan(root=root_path)
     by_destination: dict[Path, list[MoveAction]] = {}
@@ -134,6 +151,7 @@ def build_plan(frames: list[ScannedFrame], root: str | Path,
             target=frame.target or UNKNOWN_TARGET,
             night=frame.night or UNKNOWN_NIGHT,
             device=normalize_device(frame.device),
+            group=slug_for(frame),
             size_bytes=int(frame.size_bytes or 0),
         )
         if source_root is not None:

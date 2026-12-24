@@ -567,7 +567,7 @@ def cmd_pi(args) -> int:
         print(f"参数错误：{exc}", file=sys.stderr)
         return 1
 
-    service = PiService(roots, params)
+    service = PiService(roots, params, output=args.output)
     try:
         report = service.run(dry_run=not args.run, retry_failed=args.retry_failed,
                              grouped_root=args.grouped_root, device=args.device)
@@ -579,9 +579,10 @@ def cmd_pi(args) -> int:
         print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
     else:
         print(f"数据根: {roots.root}")
+        print(f"批次输出根: {service.output_root}")
         print(f"参数: {params_path}")
         if not report.planned and not report.results:
-            print("没有待处理的批次组（先跑 deepsky group）。")
+            print("没有待处理的批次组（先整理素材到 targets/<目标>/<机身>/<夜>/<组>/）。")
         if report.dry_run:
             print(f"DRY-RUN：{len(report.planned)} 个批次待执行；确认后加 --run。")
             for item in report.planned:
@@ -744,7 +745,8 @@ def cmd_layout(args) -> int:
     from ..services.layout_service import LayoutService
 
     roots, container = _build_container(args)
-    service = LayoutService(roots, container.frame_repo, container.session_repo)
+    service = LayoutService(roots, container.frame_repo, container.session_repo,
+                            scanner=_scanner(args))
     progress = None if args.json else _ProgressPrinter()
     try:
         if args.undo:
@@ -765,7 +767,7 @@ def cmd_layout(args) -> int:
             else:
                 counts = plan.counts()
                 print(f"vault: {roots.vault_root}")
-                print(f"待迁移 {counts['move']} 个目录 / {counts['files']} 个文件；"
+                print(f"待迁移 {counts['files']} 个文件；"
                       f"冲突 {counts['conflict']}；跳过 {counts['skipped']}")
                 for move in plan.moves:
                     print(f"  {move.old}\n    -> {move.new}")
@@ -780,7 +782,7 @@ def cmd_layout(args) -> int:
         if args.json:
             print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
         else:
-            print(f"已迁移 {report.moved} 个目录 / {report.files} 个文件；"
+            print(f"已迁移 {report.files} 个文件；"
                   f"冲突 {report.conflicts}")
             print(f"日志: {report.journal}")
             for error in report.errors:
@@ -816,6 +818,95 @@ def cmd_clean(args) -> int:
         if payload["dry_run"]:
             print("确认后加 --yes 执行。")
     return 0
+
+
+def cmd_path(args) -> int:
+    """path check / rebase：库路径体检与根目录重新定位（第十二期）。"""
+    from ..app.composition import build_container
+    from ..services.path_service import PathService
+
+    roots = _roots(args)
+    db_path = roots.library_db
+    container = None
+    if db_path.is_file():
+        container = build_container(db_path, resources_dir=args.resources, roots=roots)
+    try:
+        service = PathService(
+            roots,
+            container.session_repo if container else None,
+            container.frame_repo if container else None,
+            settings_repo=container.settings_repo if container else None,
+            db_path=db_path,
+        )
+        if args.path_action == "undo":
+            if container is None:
+                print("没有数据库，无法回滚", file=sys.stderr)
+                return 1
+            if not args.journal:
+                print("path undo 需要 --journal <JSONL>", file=sys.stderr)
+                return 2
+            payload = service.undo(args.journal)
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(f"已回滚重新定位：帧 {payload['frames']} 条；"
+                      f"session {payload['sessions']} 条")
+            return 0
+
+        if args.path_action == "rebase":
+            if not args.old or not args.new:
+                print("path rebase 需要 --old 与 --new", file=sys.stderr)
+                return 2
+            if container is None:
+                print(f"没有数据库：{db_path}（先 deepsky verify）", file=sys.stderr)
+                return 1
+            progress = None if args.json else _ProgressPrinter()
+            payload = service.rebase(args.old, args.new, dry_run=not args.yes,
+                                     yes=args.yes, progress=progress)
+            if progress is not None:
+                progress.finish()
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(f"旧根: {payload['old']}")
+                print(f"新根: {payload['new']}")
+                print(f"命中 session {payload['sessions']} 条；帧 {payload['frames']} 条")
+                for sample in payload["samples"]:
+                    print(f"  {sample}")
+                if payload["renamed_candidates"]:
+                    print(f"子目录可能改名（仅报告，不改动）{len(payload['renamed_candidates'])} 条：")
+                    for item in payload["renamed_candidates"]:
+                        print(f"  [候选] {item['old']}\n    期望: {item['expected']}")
+                if payload["dry_run"]:
+                    print("\nDRY-RUN：未改库；确认后加 --yes 执行。")
+                else:
+                    print(f"已更新数据库；日志: {payload['journal']}")
+                    print(f"回滚命令: deepsky path undo --journal {payload['journal']}")
+            return 0
+
+        report = service.check()
+        if args.json:
+            print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+        else:
+            print(f"数据根: {roots.root}")
+            print(f"数据库: {report.db_path}"
+                  f"（{'存在' if report.db_exists else '尚未创建'}）")
+            print(f"vault: {report.vault_root}"
+                  f"（{'存在' if report.vault_exists else '不存在'}）")
+            print(f"session 路径缺失 {report.sessions_missing}/{report.sessions}；"
+                  f"帧路径缺失 {report.frames_missing}/{report.frames}")
+            for example in report.examples:
+                print(f"  [缺失] {example}")
+            for issue in report.issues:
+                print(f"  [{issue.message}] {issue.path}")
+                if issue.hint:
+                    print(f"    建议：{issue.hint}")
+            if not report.issues:
+                print("路径检查通过。")
+        return 1 if report.blocking else 0
+    finally:
+        if container is not None:
+            container.db.close()
 
 
 def cmd_mosaic(args) -> int:
@@ -1100,7 +1191,10 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--params", default=None,
                     help="WBPP 参数 YAML（缺省 resources/pi/wbpp_defaults.yaml）")
     pi.add_argument("--device", default=None, help="只处理某个机身")
-    pi.add_argument("--grouped-root", default=None, help="分组产物根（缺省 data-root/deliver/grouped）")
+    pi.add_argument("--grouped-root", default=None,
+                    help="分组产物根（可选；缺省直接读整理后的 targets/<目标>/<机身>/<夜>/<组>/）")
+    pi.add_argument("--output", default=None,
+                    help="批次输出根（缺省 vault）")
     pi.add_argument("--run", action="store_true", help="真正执行命令（默认 dry-run）")
     pi.add_argument("--retry-failed", action="store_true", help="重排未超过重试上限的 FAILED")
     pi.add_argument("--json", action="store_true", help="以 JSON 输出")
@@ -1154,11 +1248,30 @@ def build_parser() -> argparse.ArgumentParser:
     layout_sub = layout.add_subparsers(dest="layout_action", required=True)
     layout_migrate = layout_sub.add_parser(
         "migrate", parents=[common],
-        help="旧布局 targets/<目标>/sessions/<夜>_<机身>/ 迁到 <目标>/<机身>/<夜>/")
+        help="旧布局（sessions/<夜>_<机身>/ 或 目标/机身/夜/）迁到 目标/机身/夜/组/")
     layout_migrate.add_argument("--yes", action="store_true", help="确认执行迁移")
     layout_migrate.add_argument("--undo", default=None, help="按 JSONL 日志回滚迁移")
     layout_migrate.add_argument("--json", action="store_true", help="以 JSON 输出")
     layout_migrate.set_defaults(func=cmd_layout)
+
+    path = sub.add_parser("path", parents=[common], help="库路径体检与根目录重新定位")
+    path_sub = path.add_subparsers(dest="path_action", required=True)
+    path_check = path_sub.add_parser("check", parents=[common],
+                                     help="检查 vault 与 DB 路径（不自动新建 vault）")
+    path_check.add_argument("--json", action="store_true", help="以 JSON 输出")
+    path_check.set_defaults(func=cmd_path, old=None, new=None, journal=None, yes=False)
+    path_rebase = path_sub.add_parser("rebase", parents=[common],
+                                      help="替换旧根前缀并更新 DB（默认 dry-run）")
+    path_rebase.add_argument("--old", required=True, help="旧根目录")
+    path_rebase.add_argument("--new", required=True, help="新根目录")
+    path_rebase.add_argument("--yes", action="store_true", help="确认写库")
+    path_rebase.add_argument("--json", action="store_true", help="以 JSON 输出")
+    path_rebase.set_defaults(func=cmd_path, journal=None)
+    path_undo = path_sub.add_parser("undo", parents=[common],
+                                    help="按 JSONL 日志回滚重新定位")
+    path_undo.add_argument("--journal", required=True, help="path rebase 写出的 JSONL")
+    path_undo.add_argument("--json", action="store_true", help="以 JSON 输出")
+    path_undo.set_defaults(func=cmd_path, old=None, new=None, yes=False)
 
     mosaic = sub.add_parser("mosaic", parents=[common],
                             help="马赛克面板清单与三断言")

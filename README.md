@@ -2,8 +2,8 @@
 
 深空摄影素材管理与巡星计划一体化工具（Python 3.11+，SQLite，本地离线优先）。
 
-- CLI：`deepsky`（素材落位 / 分组 / WBPP 批次 / 马赛克 / 计划 / 导入 / 补拍 / 成品验收）
-- GUI：`deepsky-gui`（PySide6 八页：素材整理、筛片、计划、进度通道、素材库、补拍清单、高级、配置）
+- CLI：`deepsky`（素材落位 / 库路径体检 / WBPP 批次 / 马赛克 / 计划 / 导入 / 补拍 / 成品验收）
+- GUI：`deepsky-gui`（PySide6 六页：素材整理、筛片、进度、计划、配置、高级）
 
 ## 快速开始
 
@@ -13,13 +13,14 @@ uv pip install -e ".[dev,imaging]"        # 开发
 # 或：uv pip install -e ".[imaging,gui]"  # 含桌面 GUI
 
 deepsky verify --data-root ./data          # 建库 + 检查随包资源
+deepsky path check                         # 库路径体检（vault 缺失直接失败，不自动新建）
+deepsky path rebase --old D:\old --new E:\new          # 根目录搬迁（dry-run）
+deepsky path rebase --old D:\old --new E:\new --yes    # 确认写库 + JSONL 日志
+deepsky path undo --journal data/logs/path-rebase-*.jsonl
 deepsky organize --dir D:\Seestar --yes    # 只在 vault 内落位（先 dry-run 看计划）
-deepsky group --by-night                   # 分组落盘到 workspace/deliver/grouped
-deepsky pi-subframe --all --run            # 批量筛片：所有组一次生成并调用 PI
 deepsky cull --report subframe.csv --delete-rejected --yes   # 判废并删除
-deepsky archive --yes                      # workspace 副本与 master 归档回 vault
-deepsky layout migrate                     # 旧 sessions/<夜>_<机身>/ → <目标>/<机身>/<夜>/
-deepsky pi --run                           # WBPP 批次
+deepsky layout migrate --yes               # 旧布局 → 目标/机身/夜/组/
+deepsky pi --run [--output DIR]            # WBPP 批次（可选，默认输出到 vault）
 deepsky mosaic check --dir ./mosaic        # 马赛克三断言
 ```
 
@@ -29,8 +30,8 @@ deepsky mosaic check --dir ./mosaic        # 马赛克三断言
 deepsky-gui --data-root ./data
 ```
 
-1. **素材整理**：先选 vault / workspace 并「保存路径到配置」（配置页同样可改）→ 选源目录 → 预览
-   （目标/夜/机身/将移动数量 + 可写性/重叠/只读/云占位预检，错误带具体路径与建议）
+1. **素材整理**：只选 vault 并「保存 vault 到配置」（源目录每次整理时选择）→ 选源目录 → 预览
+   （目标/机身/夜/组/将移动数量 + 可写性/重叠/只读/云占位预检，错误带具体路径与建议）
    → 确认执行（只在 vault 内落位）→ 自动入库/索引；源与 vault 重叠时阻止移动，可改用「仅入库/索引」。
    部分失败会保留已移动清单与可撤销日志。
 2. **筛片**：导出 `vault/targets/screen/screen_input.csv`（路径/目标/夜/机身/滤镜/曝光）
@@ -38,51 +39,59 @@ deepsky-gui --data-root ./data
    → 可选删除判废帧（默认预演，确认框明确「已删除不可恢复」，执行中可取消并报告已删除数量）。
    结果会归档到同目录 `screen_result.csv`。
 3. **计划**：dry-run 预览 / 应用到计划 / 导出 CSV、JSON、PNG。
-4. **进度通道 / 补拍清单**：回填后自动更新缺口；补拍清单可一键标记「需补拍」。
+4. **进度**：回填后自动更新通道进度与缺口，可一键标记「需补拍」。
+5. **配置**：vault 设置、「检查库路径」、「重新定位根目录…」、迁移旧目录、清理 workspace。
 
-`group` / `pi` / `mosaic` 是可选高级入口（GUI「高级」页只做预览），主链路不需要先分组。
+`group` / `pi-subframe` 从主链路与 GUI 主页面移出（「高级」页只保留可选 WBPP 批量与账本预览），
+`pi` 直接读整理后的组目录，`group` 的 manifest / 交付包不再是 WBPP 前置。
 
 整理 / 迁移 / 删除判废帧 / 清理 workspace 都有真实进度：service 层回调
 `ProgressEvent(phase, processed, total, current_path, message)`，CLI 实时打印单行进度，
 GUI 在后台线程执行并在主线程刷新进度条与当前文件，可随时取消（协作式停止，
 整理/迁移的 JSONL 日志仍可撤销，删除会报告已删除数量）。
 
-## 数据根：vault（云同步）+ workspace（本地临时）
+## 数据根：源目录 + vault（0.5.0 起）
 
 ```
-<vault_root>/                 云同步目录：素材长期保存
-  targets/<目标>/<机身>/<天文夜>/         第十期布局（夜是机身下的子层）
-  targets/<目标>/sessions/<夜>_<机身>/    旧布局，只读兼容；用 layout migrate 迁移
-  stacks/  finals/            archive 归档的 master / 成品
-
-<workspace_root>/             本地临时工作区（与 vault 同盘才能硬链接）
-  deliver/grouped/<目标>/<机身>/<滤镜>_<曝光>s_g<gain>_b<bin>/
-  deliver/grouped/<目标>/<机身>/<天文夜>/<组名>/   加 --by-night 时
-  deliver/pi/<机身>/           WBPP 账本、SubframeSelector 批量脚本
-  deliver/mosaic/  deliver/reports/
-  stacks/<机身>/<目标>/<组>/    PI master 先落本地，由 archive 归档
+<vault_root>/                 唯一长期素材根（主链路只依赖它）
+  targets/<目标>/<机身>/<天文夜>/<滤镜>_<曝光>s_g<gain>_b<bin>/   整理后的组目录
+  targets/<目标>/<机身>/<天文夜>/        0.4.0 布局（组目录父层，仍可读）
+  targets/<目标>/sessions/<夜>_<机身>/   旧布局，只读兼容；layout migrate 迁移
+  targets/<目标>/stacks/                该目标的 PI master（archive 归档）
+  targets/screen/                       筛片输入/结果 CSV
+  finals/                               成品
+  deliver/pi/                           WBPP 账本与批次输出（可选高级入口，--output 可改）
   logs/
 
 <data_root>/library.db        索引库与元数据（plans/profiles/rules/logs）
 ```
 
+组目录名缺失值归一：滤镜 `UNKNOWN`、gain `0`、binning `1`（不再出现 `NA` 或 `<夜>_<机身>`）。
+
 旧布局迁移：`deepsky layout migrate`（默认 dry-run，`--yes` 执行，
-`--undo logs/layout-*.jsonl` 回滚），GUI 的素材整理/配置页也有「迁移旧目录…」入口。
+`--undo logs/layout-*.jsonl` 回滚），把 `sessions/<夜>_<机身>/` 与 0.4.0
+`<目标>/<机身>/<夜>/` 里的帧按 FITS 头迁到 `<夜>/<组>/`；非 FITS 文件保持原地并报告。
+GUI 的素材整理/配置页也有「迁移旧目录…」入口。
 
-`--vault-root` / `--workspace-root` 或 `DEEPSKY_VAULT_ROOT` / `DEEPSKY_WORKSPACE_ROOT`
-指定双根；都不给时都回落到 `--data-root`，与旧版行为一致。
+`workspace` 从主链路移除（旧配置可忽略）：GUI 只保存 vault，`workspace_root` 与 vault 同根。
+`--vault-root` / `DEEPSKY_VAULT_ROOT` 或 `--workspace-root` / `DEEPSKY_WORKSPACE_ROOT`
+仍可用于可选高级入口；都不给时回落到 `--data-root`。
 
-纪律：`organize` 不会把素材移出 vault；`group` 只写 workspace；`cull --delete-rejected`
-默认 dry-run，`--yes` 才删；删除只作用于 vault/workspace 内的路径，并在 DB 标
-`storage_state='DELETED'`，判废帧不计进度。PI 筛片参数全部在
-`resources/pi/subframe_defaults.yaml`，PJSR API 与 PI 命令行开关标注“待实机验证”。
+库路径纪律：已有库但 vault 不存在时 `deepsky path check` 直接失败且**不新建空 vault**；
+`path rebase` 只替换根前缀并更新 DB（子目录改名只报告，不猜测）。
+`organize` 不会把素材移出 vault；`cull --delete-rejected` 默认 dry-run，`--yes` 才删；
+删除只作用于 vault/workspace 内的路径，并在 DB 标 `storage_state='DELETED'`，判废帧不计进度。
+PI 筛片参数全部在 `resources/pi/subframe_defaults.yaml`，PJSR API 与 PI 命令行开关标注“待实机验证”。
 
 ## 文档
 
+- [更新日志（语义化版本）](CHANGELOG.md)
 - [架构说明](docs/architecture.md)
 - [开发方案（分期与验收）](docs/development_plan.md)
 - [使用手册](docs/manual.md)
 - [离线星历说明](resources/ephemeris/README.md)
+
+当前版本 **0.5.0**。
 
 ## 开发
 

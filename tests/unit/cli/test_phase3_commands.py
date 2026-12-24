@@ -37,7 +37,7 @@ def test_organize_dry_run_apply_and_undo(tmp_path, capsys):
     assert main(["organize", "--data-root", str(data), "--dir", str(source),
                  "--device", "seestar-s50", "--yes"]) == 0
     destination = (data / "targets" / "M42" / "seestar-s50" / "2026-12-19"
-                   / "a.fit")
+                   / "HA_600s_g100_b2" / "a.fit")
     assert destination.is_file()
     assert not (source / "a.fit").exists()
 

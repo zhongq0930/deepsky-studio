@@ -24,10 +24,10 @@ def make_window(tmp_path):
     return app, facade, MainWindow(facade)
 
 
-def test_main_window_builds_eight_pages_offscreen(tmp_path):
+def test_main_window_builds_main_pages_offscreen(tmp_path):
     app, facade, window = make_window(tmp_path)
     try:
-        assert window.tabs.count() == 8
+        assert window.tabs.count() == 6
         titles = tuple(window.tabs.tabText(i) for i in range(window.tabs.count()))
         assert titles == PAGE_TITLES
         window.refresh_all()
@@ -61,9 +61,9 @@ def test_write_pages_expose_main_chain_buttons(tmp_path):
         assert plan.device_combo.count() >= 1
 
         advanced = window.pages["高级"]
-        assert advanced.group_button.text() == "分组预览（可选）"
-        advanced.group_preview()
-        assert "groups=" in advanced.status.text() or "分组预览" in advanced.status.text()
+        assert advanced.batch_button.text() == "WBPP 批量筛片（可选）"
+        advanced.pi_preview()
+        assert "WBPP 账本" in advanced.status.text() or "没有可用" in advanced.status.text()
     finally:
         window.close()
         facade.close()
@@ -77,11 +77,12 @@ def test_organize_page_saves_roots_and_shows_preflight_paths(tmp_path):
     app, facade, window = make_window(tmp_path)
     try:
         page = window.pages["素材整理"]
-        vault, workspace = tmp_path / "vault", tmp_path / "ws"
+        vault = tmp_path / "vault"
         page.vault_edit.setText(str(vault))
-        page.workspace_edit.setText(str(workspace))
         page.save_roots_button.click()
         assert facade.roots.vault_root == vault.resolve()
+        # 主链路不再有独立 workspace：workspace 与 vault 同根
+        assert facade.roots.workspace_root == vault.resolve()
         assert "已保存" in page.status.text()
 
         config = window.pages["配置"]

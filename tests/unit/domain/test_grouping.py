@@ -33,7 +33,7 @@ def test_group_key_slug_covers_all_dimensions():
 
     key2 = group_key(frame(Path("/x/b.fit"), filter="OIII", exposure=10.5,
                            gain=None, binning=None))
-    assert key2.slug == "OIII_10.5s_gNA_bNA"
+    assert key2.slug == "OIII_10.5s_g0_b1"
     assert key2 != key
 
 

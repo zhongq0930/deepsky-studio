@@ -24,7 +24,7 @@ devices:
       - --filter={filter}
       - --frames={frames}
       - --binning={binning}
-    output_dir: "{data_root}/stacks/{device}/{target}/{group}"
+    output_dir: "{data_root}/targets/{target}/stacks/{device}/{group}"
     expected_outputs:
       - "{output_dir}/master/masterLight_BIN-{binning}_WCS_{filter}.xisf"
       - "{output_dir}/wbpp.log"

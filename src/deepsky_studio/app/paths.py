@@ -1,20 +1,20 @@
-"""可配置数据根：vault（云同步）+ workspace（本地临时）双根（第七期）。
+"""可配置数据根（第十二期：主链路只有 源目录 + vault）。
 
-    <vault_root>/                   云同步目录：唯一长期保存素材的地方
-      targets/<目标>/<机身>/<天文夜>/  第十期布局（夜是机身下的子层）
-      targets/<目标>/sessions/<夜>_<机身>/  旧布局，只读兼容（layout migrate）
-      stacks/                       archive 归档的 master（由 workspace 复制/移动而来）
+    <vault_root>/                   唯一长期保存素材的根（云同步）
+      targets/<目标>/<机身>/<天文夜>/<滤镜>_<曝光>s_g<gain>_b<bin>/  整理后的组目录
+      targets/<目标>/<机身>/<天文夜>/               第十期布局（组目录的父层，仍可读）
+      targets/<目标>/sessions/<夜>_<机身>/           旧布局，只读兼容（layout migrate）
+      targets/<目标>/stacks/                        该目标的 PI master（archive 归档）
+      targets/screen/                              筛片输入/结果 CSV
+      finals/                                     成品
+      deliver/pi/                                 WBPP 账本与批次输出（可选高级入口）
+      logs/  library.db 等
 
-    <workspace_root>/               本地临时目录：与 vault 同盘时才能硬链接
-      deliver/grouped/...           分组产物（默认不写 vault）
-      deliver/pi/...                PI 批次账本（按机身隔离）
-      deliver/reports/...
-      stacks/                       PI master 先落本地，再由 archive 归档
-      logs/
-      library.db                   索引库（本地工作副本）
-      plans/ profiles/ rules/ _inbox/ quarantine/
+    <workspace_root>/               兼容字段：主链路不再使用；未配置时回落到 vault。
+      deliver/  stacks/  ...
 
-兼容：只给 data_root 时，vault_root 与 workspace_root 都回落到它，行为与第三~六期一致。
+主链路（整理 / 筛片 / 回填 / 进度）只依赖 vault：源目录由用户每次选择。
+`workspace_root` 保留给可选的 group / pi 高级入口，旧配置可继续存在但不影响主链路。
 路径解析统一走本模块：FrameLocation 负责把 DB 里的 vault_path / workspace_path
 解析成实际文件与 storage_state（VAULT/WORKSPACE/BOTH/MISSING/DELETED）。
 """
@@ -119,8 +119,12 @@ class DataRoots:
 
     @property
     def vault_stacks(self) -> Path:
-        """archive 归档后的 master 根。"""
+        """vault 内 master 根的旧位置（兼容读取）。"""
         return self.vault_root / "stacks"
+
+    def target_stacks(self, target: str) -> Path:
+        """第十二期：master 默认落在 vault/targets/<目标>/stacks/。"""
+        return self.target_dir(target) / "stacks"
 
     @property
     def screen(self) -> Path:
@@ -143,8 +147,8 @@ class DataRoots:
 
     @property
     def pi(self) -> Path:
-        """PI 批次账本根（workspace/deliver/pi/<机身>/）。"""
-        return self.deliver / "pi"
+        """WBPP 账本与批次输出的默认根（第十二期：在 vault 内，不依赖 workspace）。"""
+        return self.vault_root / "deliver" / "pi"
 
     @property
     def mosaic(self) -> Path:
@@ -160,9 +164,29 @@ class DataRoots:
         return self.targets / _safe_component(target)
 
     def session_dir(self, target: str, night: str, device: str) -> Path:
-        """第十期布局：targets/<目标>/<机身>/<天文夜>/（夜是机身下的子层）。"""
+        """第十期布局：targets/<目标>/<机身>/<天文夜>/（组目录的父层）。"""
         return (self.target_dir(target) / _safe_component(device)
                 / _safe_component(night))
+
+    def group_dir(self, target: str, night: str, device: str, group: str) -> Path:
+        """第十二期布局：targets/<目标>/<机身>/<天文夜>/<组目录>/。"""
+        return self.session_dir(target, night, device) / _safe_component(group)
+
+    def ensure_group_dir(self, target: str, night: str, device: str,
+                         group: str) -> Path:
+        d = self.group_dir(target, night, device, group)
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def resolve_group_dir(self, target: str, night: str, device: str,
+                          group: str) -> Path:
+        """路径解析兼容三种布局：目标/机身/夜/组 → 目标/机身/夜 → sessions/夜_机身。"""
+        new = self.group_dir(target, night, device, group)
+        if new.exists():
+            return new
+        parent = self.resolve_session_dir(target, night, device)
+        candidate = parent / _safe_component(group)
+        return candidate if candidate.exists() else new
 
     def legacy_session_dir(self, target: str, night: str, device: str) -> Path:
         """旧布局（第三~九期）：targets/<目标>/sessions/<夜>_<机身>/，只读兼容。"""
