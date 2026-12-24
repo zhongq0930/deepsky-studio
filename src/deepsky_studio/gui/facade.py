@@ -9,6 +9,7 @@ GUI 只做展示与确认，所有业务判断都在 services：
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -216,6 +217,112 @@ class GuiFacade:
             "matched_slots": result.matched_slots,
             "note": result.note,
         }
+
+    # --- 后台任务工厂（第十一期）：GUI 线程只更新 UI，工作线程自建 DB 连接 ---
+    def organize_task(self, source: str, device: str, index: bool = True):
+        """返回 `task(progress, cancel)`：整理 + 可选入库，全部在后台线程执行。"""
+        source = str(source)
+        device = device or "seestar-s50"
+
+        def task(progress, cancel):
+            from ..app.bootstrap import ensure_device
+            from ..services.organize_service import OrganizeService
+
+            preflight = self._preflight.check(
+                source, self.roots.vault_root, self.roots.workspace_root)
+            if preflight.blocking:
+                raise PreflightError(preflight)
+            with self._worker() as container:
+                ensure_device(container, device,
+                              Path(container.resources_dir) / "profiles" / f"{device}.yaml")
+                service = OrganizeService(self._scanner(device), container.roots,
+                                          indexer=container.import_service)
+                plan = service.plan(source)
+                report = service.apply(plan, progress=progress, cancel=cancel)
+                payload = {
+                    "moved": report.moved,
+                    "moved_files": report.moved_files,
+                    "skipped": report.skipped,
+                    "conflicts": report.conflicts,
+                    "cancelled": report.cancelled,
+                    "journal": str(report.journal) if report.journal else None,
+                    "errors": [f"{path}: {error}" for path, error in report.errors],
+                    "index": None,
+                }
+                if index and report.ok and not report.cancelled:
+                    result = container.import_service.import_tree(
+                        str(container.roots.targets), device_id=device, site_id=1,
+                        progress=progress, cancel=cancel)
+                    payload["index"] = {
+                        "scanned": result.scanned_frames,
+                        "new": result.new_frames,
+                        "duplicate": result.duplicate_frames,
+                        "matched_slots": result.matched_slots,
+                        "note": result.note,
+                    }
+                return payload
+
+        return task
+
+    def layout_task(self, undo: str | None = None):
+        """旧布局迁移 / 回滚任务（后台线程内新建 DB 连接）。"""
+        undo_path = str(undo) if undo else None
+
+        def task(progress, cancel):
+            from ..services.layout_service import LayoutService
+
+            with self._worker() as container:
+                service = LayoutService(container.roots, container.frame_repo,
+                                        container.session_repo)
+                if undo_path:
+                    return service.undo(undo_path).as_dict()
+                plan = service.plan()
+                return service.apply(plan, dry_run=False, progress=progress,
+                                     cancel=cancel).as_dict()
+
+        return task
+
+    def cull_task(self, report_path: str, delete_rejected: bool = False,
+                  confirm: bool = False, dry_run: bool = False):
+        """回填筛片结果 + 可选删除判废帧（后台线程内新建 DB 连接）。"""
+        report_path = str(report_path)
+
+        def task(progress, cancel):
+            from ..services.cull_service import CullService
+            from ..services.screening_service import ScreeningService
+
+            with self._worker() as container:
+                cull = CullService(container.roots, container.frame_repo,
+                                   rollup=container.import_service.rollup_hours)
+                service = ScreeningService(container.roots, self._scanner(),
+                                           frame_repo=container.frame_repo, cull=cull)
+                return service.backfill(report_path, delete_rejected=delete_rejected,
+                                        yes=confirm, dry_run=dry_run,
+                                        progress=progress, cancel=cancel)
+
+        return task
+
+    def clean_task(self, dry_run: bool = False):
+        """清理 workspace/deliver（不读写 DB，只回报已删除数量）。"""
+        from ..services.archive_service import clean_workspace
+
+        def task(progress, cancel):
+            return clean_workspace(self.roots, dry_run=dry_run,
+                                   progress=progress, cancel=cancel)
+
+        return task
+
+    @contextmanager
+    def _worker(self):
+        from ..app.composition import build_container
+
+        container = build_container(self._container.db.path,
+                                    self._container.resources_dir,
+                                    roots=self.roots)
+        try:
+            yield container
+        finally:
+            container.db.close()
 
     # --- 筛片（写） ---
     def screen_paths(self) -> dict:

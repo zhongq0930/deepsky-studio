@@ -17,6 +17,8 @@ from pathlib import Path
 
 from ..adapters.files import append_jsonl, read_jsonl
 from ..domain.organize import normalize_device, session_dir
+from .progress import is_cancelled
+from .progress import report as emit
 
 _NIGHT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(.+)$")
 
@@ -59,6 +61,7 @@ class LayoutReport:
     moved: int = 0
     files: int = 0
     conflicts: int = 0
+    cancelled: bool = False
     errors: list[dict] = field(default_factory=list)
     journal: Path | None = None
     moves: list[dict] = field(default_factory=list)
@@ -69,7 +72,8 @@ class LayoutReport:
 
     def as_dict(self) -> dict:
         return {"dry_run": self.dry_run, "moved": self.moved, "files": self.files,
-                "conflicts": self.conflicts, "errors": self.errors,
+                "conflicts": self.conflicts, "cancelled": self.cancelled,
+                "errors": self.errors,
                 "journal": str(self.journal) if self.journal else None,
                 "moves": self.moves}
 
@@ -108,21 +112,33 @@ class LayoutService:
         return plan
 
     def apply(self, plan: LayoutPlan, dry_run: bool = True,
-              now: datetime | None = None) -> LayoutReport:
+              now: datetime | None = None, progress=None, cancel=None) -> LayoutReport:
         report = LayoutReport(dry_run=dry_run)
         journal = None if dry_run else self._journal_path(now)
+        total = len(plan.moves)
+        emit(progress, "layout", 0, total, "", f"开始迁移 {total} 个目录")
+        processed = 0
         for move in plan.moves:
+            if is_cancelled(cancel):
+                report.cancelled = True
+                break
             if move.new.exists():
                 report.conflicts += 1
                 report.errors.append({"path": str(move.old), "reason": "目标目录已存在"})
+                processed += 1
+                emit(progress, "layout", processed, total, move.old, "目标已存在，跳过")
                 continue
             if dry_run:
+                processed += 1
+                emit(progress, "layout", processed, total, move.old, "预演")
                 continue
             try:
                 move.new.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(move.old), str(move.new))
             except OSError as exc:
                 report.errors.append({"path": str(move.old), "reason": str(exc)})
+                processed += 1
+                emit(progress, "layout", processed, total, move.old, f"失败：{exc}")
                 continue
             if journal is not None:
                 append_jsonl(journal, move.as_dict())
@@ -130,10 +146,14 @@ class LayoutService:
             report.moved += 1
             report.files += move.files
             report.moves.append(move.as_dict())
+            processed += 1
+            emit(progress, "layout", processed, total, move.old, "已迁移")
         if not dry_run:
             self._cleanup_sessions_dirs()
             if report.moved:
                 report.journal = journal
+        message = "已取消（已迁移目录仍可按日志回滚）" if report.cancelled else "迁移完成"
+        emit(progress, "layout", processed, total, "", message)
         return report
 
     def undo(self, journal: str | Path, now: datetime | None = None) -> LayoutReport:

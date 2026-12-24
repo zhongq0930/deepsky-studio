@@ -26,6 +26,10 @@
 
 第十期（目录层级）：
   deepsky layout migrate       旧 sessions/<夜>_<机身>/ → <目标>/<机身>/<夜>/（默认 dry-run）
+
+第十一期（进度与取消）：
+  长操作（organize / layout migrate / cull --delete-rejected / clean --workspace）
+  实时打印 `[phase] 已处理/总数 当前文件` 单行进度。
 """
 from __future__ import annotations
 
@@ -54,6 +58,33 @@ _CSV_COLUMNS = (
     "target_id", "designation", "common_name", "channel", "ideal_h",
     "accumulated_h", "gap_minutes", "last_shot_date", "ideal_source", "note",
 )
+
+
+class _ProgressPrinter:
+    """CLI 单行进度：`[organize] 12/300 /path/a.fit 已移动`（总量未知显示“进行中”）。"""
+
+    def __init__(self) -> None:
+        self.active = False
+
+    def __call__(self, event) -> None:
+        total = int(getattr(event, "total", 0) or 0)
+        processed = int(getattr(event, "processed", 0) or 0)
+        counter = f"{processed}/{total}" if total > 0 else f"{processed}/进行中"
+        parts = [f"[{getattr(event, 'phase', '') or '-'}] {counter}"]
+        current = str(getattr(event, "current_path", "") or "")
+        if current:
+            parts.append(current)
+        message = str(getattr(event, "message", "") or "")
+        if message:
+            parts.append(message)
+        text = " ".join(parts)
+        print(f"\r{text[:180]}", end="", flush=True)
+        self.active = True
+
+    def finish(self) -> None:
+        if self.active:
+            print()
+            self.active = False
 
 
 def _schema_report(db: Database) -> tuple[list[tuple[str, bool]], int]:
@@ -376,7 +407,10 @@ def cmd_organize(args) -> int:
         print("\nDRY-RUN：未移动任何文件；确认后加 --yes 执行（落位只在 vault 内）。")
         return 0
 
-    report = service.apply(plan)
+    progress = None if args.json else _ProgressPrinter()
+    report = service.apply(plan, progress=progress)
+    if progress is not None:
+        progress.finish()
     print(f"\n已移动 {report.moved} 个文件；日志: {report.journal}")
     if report.conflicts:
         print(f"因目标已占用跳过 {report.conflicts} 个")
@@ -570,15 +604,19 @@ def cmd_cull(args) -> int:
     from ..services.cull_service import CullService
 
     roots, container = _build_container(args)
+    progress = None if args.json else _ProgressPrinter()
     try:
         service = CullService(roots, container.frame_repo,
                               rollup=container.import_service.rollup_hours)
         report = service.run(args.report, delete_rejected=args.delete_rejected,
-                             yes=args.yes, dry_run=args.dry_run)
+                             yes=args.yes, dry_run=args.dry_run,
+                             progress=progress)
     except (FileNotFoundError, ValueError) as exc:
         container.db.close()
         print(f"筛片报告读取失败：{exc}", file=sys.stderr)
         return 1
+    if progress is not None:
+        progress.finish()
     container.db.close()
 
     if args.json:
@@ -707,6 +745,7 @@ def cmd_layout(args) -> int:
 
     roots, container = _build_container(args)
     service = LayoutService(roots, container.frame_repo, container.session_repo)
+    progress = None if args.json else _ProgressPrinter()
     try:
         if args.undo:
             report = service.undo(args.undo)
@@ -735,7 +774,9 @@ def cmd_layout(args) -> int:
                 print("\nDRY-RUN：未移动任何目录；确认后加 --yes 执行。")
             return 0
 
-        report = service.apply(plan, dry_run=False)
+        report = service.apply(plan, dry_run=False, progress=progress)
+        if progress is not None:
+            progress.finish()
         if args.json:
             print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
         else:
@@ -758,7 +799,10 @@ def cmd_clean(args) -> int:
         print("请指定 --workspace（清理 workspace/deliver）", file=sys.stderr)
         return 2
     roots = _roots(args)
-    payload = clean_workspace(roots, dry_run=not args.yes)
+    progress = None if args.json else _ProgressPrinter()
+    payload = clean_workspace(roots, dry_run=not args.yes, progress=progress)
+    if progress is not None:
+        progress.finish()
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
@@ -766,6 +810,9 @@ def cmd_clean(args) -> int:
         size_mb = payload["bytes"] / (1024 * 1024)
         print(f"{payload['root']}")
         print(f"{mode}：{payload['files']} 个文件，{size_mb:.2f} MiB")
+        if not payload["dry_run"]:
+            print(f"已删除 {payload['deleted']} 个文件"
+                  + ("（已取消）" if payload.get("cancelled") else ""))
         if payload["dry_run"]:
             print("确认后加 --yes 执行。")
     return 0

@@ -15,6 +15,8 @@ from pathlib import Path
 
 from ..adapters.files import append_jsonl, move_file, read_jsonl
 from ..domain.organize import OrganizePlan, build_plan, invert_actions
+from .progress import is_cancelled
+from .progress import report as emit
 
 
 @dataclass
@@ -22,6 +24,7 @@ class OrganizeReport:
     moved: int = 0
     skipped: int = 0
     conflicts: int = 0
+    cancelled: bool = False
     errors: list[tuple[Path, str]] = field(default_factory=list)
     journal: Path | None = None
     moved_files: list[dict] = field(default_factory=list)
@@ -101,22 +104,38 @@ class OrganizeService:
         )
 
     def apply(self, plan: OrganizePlan, journal: str | Path | None = None,
-              now: datetime | None = None) -> OrganizeReport:
+              now: datetime | None = None, progress=None, cancel=None) -> OrganizeReport:
         report = OrganizeReport(skipped=len(plan.duplicates) + len(plan.skipped))
         report.journal = Path(journal) if journal else self._default_journal(now)
+        total = len(plan.actions)
+        emit(progress, "organize", 0, total, "", f"开始整理 {total} 个文件")
+        processed = 0
         for action in plan.actions:
+            if is_cancelled(cancel):
+                report.cancelled = True
+                break
             if action.destination.exists():
                 report.conflicts += 1
+                processed += 1
+                emit(progress, "organize", processed, total, action.source,
+                     "目标已存在，跳过")
                 continue
             try:
                 move_file(action.source, action.destination)
             except OSError as exc:
                 report.errors.append((action.source, str(exc)))
+                processed += 1
+                emit(progress, "organize", processed, total, action.source,
+                     f"失败：{exc}")
                 continue
             append_jsonl(report.journal, action.as_dict())
             report.moved += 1
             report.moved_files.append({"source": str(action.source),
                                        "destination": str(action.destination)})
+            processed += 1
+            emit(progress, "organize", processed, total, action.source, "已移动")
+        message = "已取消（已移动文件仍可按日志撤销）" if report.cancelled else "整理完成"
+        emit(progress, "organize", processed, total, "", message)
         return report
 
     def undo(self, journal: str | Path) -> UndoReport:

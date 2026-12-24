@@ -37,7 +37,8 @@ deepsky layout migrate --yes           # 执行，写 logs/layout-*.jsonl 并更
 deepsky layout migrate --undo data/logs/layout-20261225-101500.jsonl
 ```
 
-GUI 的「素材整理」「配置」页都有「迁移旧目录…」按钮（先预览再确认）和「撤销迁移」。
+GUI 的「素材整理」「配置」页都有「迁移旧目录…」按钮（先预览再确认）和「撤销迁移」；
+「配置」页另有「清理 workspace…」，删除前会提示「已删除不可恢复」，并显示进度、可取消。
 
 ## 三、分组
 
@@ -158,7 +159,8 @@ deepsky-gui --data-root ./data
    - 选择结果 CSV（工具下拉只用于提示），点「回填结果 CSV」：
      只把判废帧标 `EXTERNAL_REJECTED`，通过帧保持 `ACCEPTED`，进度/缺口立即更新；
      结果归档为 `screen/screen_result.csv`；
-   - 勾选「回填时删除判废帧」会先预演数量，再弹二次确认；确认后才删文件并标 `DELETED`。
+   - 勾选「回填时删除判废帧」会先预演数量，再弹确认框（文案明确「已删除不可恢复」）；
+     确认后删文件并标 `DELETED`，执行中可取消，取消后报告已删除数量。
    - 已分组的用户可用「一键批量筛片」调用 `pi-subframe --all`（可选，非主链路）。
 
 3. **计划 / 进度 / 补拍**
@@ -169,6 +171,32 @@ deepsky-gui --data-root ./data
 4. **高级（可选）**
    - 分组与 WBPP 账本预览；马赛克仍用 CLI `deepsky mosaic check`。
    - 主链路不需要 group/pi，也不要求先生成硬链接交付包。
+
+### 进度与取消（第十一期）
+
+四个会动文件的操作都有真实进度，service 层统一用
+`ProgressEvent(phase, processed, total, current_path, message)` 回调，CLI 与 GUI 共用同一套服务：
+
+| 操作 | phase | 总量来源 |
+| --- | --- | --- |
+| 素材整理 | `organize`（入库阶段 `index`） | 先预扫描出的落位动作数 |
+| 旧目录迁移 | `layout` | 预扫描出的待迁移目录数 |
+| 回填/删除判废帧 | `cull` | 筛片清单里的帧数 |
+| 清理 workspace | `clean` | 先 rglob 预扫描出的文件数 |
+
+- **CLI**：`--yes` 执行阶段实时打印单行进度，例如
+  `[organize] 12/300 D:\shots\M42_0007.fit 已移动`；`--json` 模式不打印进度。
+- **GUI**：整理、迁移、删除判废帧、清理 workspace 都在后台线程执行，
+  主线程只按信号刷新 UI，不使用 `processEvents()` 假响应；执行期间窗口可拖动。
+  进度对话框显示阶段、进度条、当前文件、已处理/总数；总量无法预知时进度条为不定态。
+- **取消是协作式的**：点「取消」后当前文件处理完即停止，不会写坏日志。
+  - 整理、迁移停止后 JSONL 日志完整，仍可用「撤销上次整理 / 撤销迁移」回滚；
+  - 删除判废帧停止后会报告「已删除 N 个」，未处理的帧保持原状；
+  - 清理 workspace 停止后报告已删除文件数，剩余文件保留。
+- **删除不可恢复**：删除判废帧与清理 workspace 的确认框都明确「已删除不可恢复」，
+  删除只保留判废记录（DB 里 `qc_status` 历史仍在）。
+- SQLite 连接不跨线程：GUI 的后台任务在 worker 线程内新建容器（新连接），
+  与 CLI 走同一 service 逻辑，行为一致。
 
 ## 十、打包（Windows）
 

@@ -35,11 +35,17 @@ deepsky-gui --data-root ./data
    部分失败会保留已移动清单与可撤销日志。
 2. **筛片**：导出 `vault/targets/screen/screen_input.csv`（路径/目标/夜/机身/滤镜/曝光）
    → 用 PI SubframeSelector 或 AstroStack 筛片 → 回填结果 CSV（只标判废，通过帧照常计进度）
-   → 可选删除判废帧（默认预演 + 二次确认）。结果会归档到同目录 `screen_result.csv`。
+   → 可选删除判废帧（默认预演，确认框明确「已删除不可恢复」，执行中可取消并报告已删除数量）。
+   结果会归档到同目录 `screen_result.csv`。
 3. **计划**：dry-run 预览 / 应用到计划 / 导出 CSV、JSON、PNG。
 4. **进度通道 / 补拍清单**：回填后自动更新缺口；补拍清单可一键标记「需补拍」。
 
 `group` / `pi` / `mosaic` 是可选高级入口（GUI「高级」页只做预览），主链路不需要先分组。
+
+整理 / 迁移 / 删除判废帧 / 清理 workspace 都有真实进度：service 层回调
+`ProgressEvent(phase, processed, total, current_path, message)`，CLI 实时打印单行进度，
+GUI 在后台线程执行并在主线程刷新进度条与当前文件，可随时取消（协作式停止，
+整理/迁移的 JSONL 日志仍可撤销，删除会报告已删除数量）。
 
 ## 数据根：vault（云同步）+ workspace（本地临时）
 

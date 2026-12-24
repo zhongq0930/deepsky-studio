@@ -92,8 +92,29 @@ def _warn(parent, text: str) -> None:
     QMessageBox.warning(parent, "提示", text)
 
 
+# 删除类操作的确认文案（测试断言用，含不可恢复提示）。
+DELETE_WARNING = ("确认删除判废帧：已删除不可恢复"
+                  "（文件会从 vault/workspace 移除，只保留判废记录）。")
+
+
+def _run_progress(parent, title: str, task) -> dict:
+    """在后台线程执行 task，用进度对话框显示；返回结果字典（失败抛 RuntimeError）。
+
+    测试可 monkeypatch 本函数，用同步假线程执行 task。
+    """
+    from .tasks import run_with_progress
+
+    dialog = run_with_progress(parent, title, task)
+    if dialog.error:
+        raise RuntimeError(dialog.error)
+    data = dict(dialog.result_data or {})
+    if dialog.was_cancelled:
+        data["cancelled"] = True
+    return data
+
+
 def _migrate_layout(parent, facade, status: QLabel) -> None:
-    """旧布局迁移：先预览，再确认执行（GUI 只调 facade）。"""
+    """旧布局迁移：先预览，再确认执行（执行阶段走后台线程 + 进度条）。"""
     data = facade.layout_preview()
     counts = data["counts"]
     if not counts["move"]:
@@ -107,8 +128,14 @@ def _migrate_layout(parent, facade, status: QLabel) -> None:
                     f"将把 {counts['move']} 个旧目录迁到 目标/机身/夜 布局，"
                     f"并更新数据库路径。\n继续？"):
         return
-    report = facade.layout_migrate(confirm=True)
+    try:
+        report = _run_progress(parent, "迁移旧目录", facade.layout_task())
+    except RuntimeError as exc:
+        status.setText(f"迁移失败：{exc}")
+        return
     text = f"已迁移 {report['moved']} 个目录 / {report['files']} 个文件；日志：{report['journal']}"
+    if report.get("cancelled"):
+        text += "\n已取消（已迁移目录仍可按日志回滚）"
     if report["errors"]:
         text += "\n失败：\n" + "\n".join(
             f"  {error['path']}: {error['reason']}" for error in report["errors"][:5])
@@ -264,18 +291,18 @@ class OrganizePage(QWidget):
         if not _confirm(self, "确认整理",
                         f"将把素材移动到 vault：\n{self._facade.roots.vault_root}\n继续？"):
             return
+        task = self._facade.organize_task(
+            self._source(), self._device(), index=self.index_check.isChecked())
         try:
-            result = self._facade.organize_apply(
-                self._source(), self._device(), index=self.index_check.isChecked())
-        except ValueError as exc:
-            self.status.setText(f"整理被阻止：\n{exc}")
+            result = _run_progress(self, "整理素材", task)
+        except RuntimeError as exc:
+            self.status.setText(f"整理失败：\n{exc}")
             _warn(self, str(exc))
-            return
-        except (FileNotFoundError, RuntimeError) as exc:
-            self.status.setText(f"整理失败：{exc}")
             return
         text = (f"已移动 {result['moved']} 帧；冲突 {result['conflicts']}；"
                 f"日志：{result['journal']}")
+        if result.get("cancelled"):
+            text += "\n已取消（已移动的文件仍可按日志撤销）"
         if result["moved_files"]:
             text += "\n已移动清单：\n" + "\n".join(
                 f"  {item['source']} -> {item['destination']}"
@@ -385,29 +412,38 @@ class ScreenPage(QWidget):
         if not report:
             _warn(self, "请选择筛片结果 CSV")
             return
-        try:
-            if self.delete_check.isChecked():
+        task = None
+        data = None
+        if self.delete_check.isChecked():
+            try:
                 preview = self._facade.screen_backfill(report, delete_rejected=True,
                                                        confirm=False)
-                planned = preview.get("planned_deletes") or []
-                if planned and _confirm(
-                        self, "删除判废帧（预演）",
-                        f"将删除 {len(planned)} 个判废文件。\n继续选择是否真正删除？"):
-                    if _confirm(self, "二次确认", "删除后不可恢复，确认删除判废帧？"):
-                        data = self._facade.screen_backfill(
-                            report, delete_rejected=True, confirm=True)
-                    else:
-                        data = preview
-                else:
-                    data = preview
+            except (FileNotFoundError, RuntimeError, ValueError) as exc:
+                self.status.setText(f"回填失败：{exc}")
+                return
+            planned = preview.get("planned_deletes") or []
+            if planned and _confirm(
+                    self, "删除判废帧",
+                    f"{DELETE_WARNING}\n\n将删除 {len(planned)} 个判废文件，确认继续？"):
+                task = self._facade.cull_task(report, delete_rejected=True, confirm=True)
             else:
-                data = self._facade.screen_backfill(report, delete_rejected=False)
-        except (FileNotFoundError, RuntimeError, ValueError) as exc:
-            self.status.setText(f"回填失败：{exc}")
-            return
+                data = preview
+        else:
+            task = self._facade.cull_task(report, delete_rejected=False)
+
+        if task is not None:
+            try:
+                data = _run_progress(self, "回填筛片结果", task)
+            except RuntimeError as exc:
+                self.status.setText(f"回填失败：{exc}")
+                return
+
         text = (f"回填完成：匹配 {data['matched']}/{data['reported']}；"
                 f"通过 {data['accepted']}；判废 {data['rejected']}；"
                 f"删除 {data['deleted']}；未匹配 {data['unmatched']}")
+        if data.get("cancelled"):
+            text += (f"\n已取消：已删除 {data['deleted']} 个判废文件"
+                     f"（删除不可恢复，未处理的帧保持原状）")
         if data.get("planned_deletes"):
             text += f"\n预演将删除 {len(data['planned_deletes'])} 个判废文件（未删除）"
         if data.get("log"):
@@ -667,8 +703,11 @@ class ConfigPage(TablePage):
             lambda: _migrate_layout(self, self._facade, self.roots_status))
         self.layout_undo_button = QPushButton("撤销迁移")
         self.layout_undo_button.clicked.connect(self.undo_layout)
+        self.clean_button = QPushButton("清理 workspace…")
+        self.clean_button.clicked.connect(self.clean_workspace)
         migrate_row.addWidget(self.layout_button)
         migrate_row.addWidget(self.layout_undo_button)
+        migrate_row.addWidget(self.clean_button)
         migrate_row.addStretch(1)
         form.addRow("布局", migrate_row)
 
@@ -707,6 +746,27 @@ class ConfigPage(TablePage):
             self.roots_status.setText(f"撤销迁移失败：{exc}")
             return
         self.roots_status.setText(f"已回滚 {report['moved']} 个目录；冲突 {report['conflicts']}")
+
+    def clean_workspace(self) -> None:
+        root = self._facade.roots.deliver
+        if not _confirm(
+                self, "清理 workspace",
+                f"将删除 {root} 下的全部文件（分组产物 / PI 账本 / 报告）。\n"
+                f"这些文件删除后不可恢复；vault 内的素材不受影响。\n继续？"):
+            return
+        try:
+            data = _run_progress(self, "清理 workspace", self._facade.clean_task())
+        except RuntimeError as exc:
+            self.roots_status.setText(f"清理失败：{exc}")
+            return
+        size_mb = float(data.get("bytes") or 0) / (1024 * 1024)
+        text = (f"已删除 {data.get('deleted', 0)} / {data.get('files', 0)} 个文件，"
+                f"{size_mb:.2f} MiB")
+        if data.get("cancelled"):
+            text += "（已取消，剩余文件保留）"
+        if data.get("errors"):
+            text += "\n失败：\n" + "\n".join(data["errors"][:5])
+        self.roots_status.setText(text)
 
 
 def build_config_page(facade) -> ConfigPage:

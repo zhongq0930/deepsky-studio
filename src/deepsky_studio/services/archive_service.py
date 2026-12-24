@@ -16,6 +16,8 @@ from pathlib import Path
 
 from ..adapters.files import append_jsonl
 from ..app.paths import FrameLocation
+from .progress import is_cancelled
+from .progress import report as emit
 
 
 @dataclass
@@ -166,17 +168,64 @@ class ArchiveService:
         return self._roots.logs / f"archive-{stamp}.jsonl"
 
 
-def clean_workspace(roots, dry_run: bool = True) -> dict:
-    """清空 workspace/deliver；默认只统计不删除。"""
+def clean_workspace(roots, dry_run: bool = True, progress=None, cancel=None) -> dict:
+    """清空 workspace/deliver；默认只统计不删除。
+
+    第十一期：逐文件删除并回报进度，取消后立即停手；返回已删除数量。
+    """
     root = roots.deliver
-    files = [p for p in root.rglob("*") if p.is_file()] if root.exists() else []
-    size = sum(p.stat().st_size for p in files)
-    if not dry_run and root.exists():
-        shutil.rmtree(root)
+    files = sorted(p for p in root.rglob("*") if p.is_file()) if root.exists() else []
+    total = len(files)
+    emit(progress, "clean", 0, total, "", f"开始清理 {root}")
+    size = 0
+    deleted = 0
+    cancelled = False
+    errors: list[str] = []
+    processed = 0
+    for path in files:
+        if is_cancelled(cancel):
+            cancelled = True
+            break
+        processed += 1
+        try:
+            size += path.stat().st_size
+        except OSError:
+            pass
+        if dry_run:
+            emit(progress, "clean", processed, total, path, "预演")
+            continue
+        try:
+            path.unlink()
+        except OSError as exc:
+            errors.append(f"{path}: {exc}")
+            emit(progress, "clean", processed, total, path, f"失败：{exc}")
+            continue
+        deleted += 1
+        emit(progress, "clean", processed, total, path, "已删除")
+    if not dry_run:
+        _remove_empty_dirs(root)
         root.mkdir(parents=True, exist_ok=True)
+    message = (f"已取消，已删除 {deleted} 个文件 / {size} 字节"
+               if cancelled else f"清理完成，已删除 {deleted} 个文件 / {size} 字节")
+    emit(progress, "clean", processed, total, "", message)
     return {
         "root": str(root),
         "dry_run": dry_run,
-        "files": len(files),
+        "files": total,
         "bytes": size,
+        "deleted": deleted,
+        "cancelled": cancelled,
+        "errors": errors,
     }
+
+
+def _remove_empty_dirs(root: Path) -> None:
+    """自底向上删空目录，保留 root 本身（workspace/deliver 仍可用）。"""
+    if not root.exists():
+        return
+    for path in sorted(root.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        if path.is_dir() and not path.is_symlink() and not any(path.iterdir()):
+            try:
+                path.rmdir()
+            except OSError:
+                continue

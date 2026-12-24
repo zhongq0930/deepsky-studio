@@ -16,6 +16,8 @@ from pathlib import Path
 from ..adapters.files import append_jsonl
 from ..adapters.verdict import VerdictManifest
 from ..app.paths import FrameLocation
+from .progress import is_cancelled
+from .progress import report as emit
 
 
 @dataclass
@@ -27,6 +29,7 @@ class CullReport:
     accepted: int = 0
     rejected: int = 0
     deleted: int = 0
+    cancelled: bool = False
     planned_deletes: list[str] = field(default_factory=list)
     unmatched: int = 0
     skipped: list[dict] = field(default_factory=list)
@@ -46,6 +49,7 @@ class CullReport:
             "accepted": self.accepted,
             "rejected": self.rejected,
             "deleted": self.deleted,
+            "cancelled": self.cancelled,
             "planned_deletes": self.planned_deletes,
             "unmatched": self.unmatched,
             "skipped": self.skipped,
@@ -63,19 +67,27 @@ class CullService:
     def run(self, report_path: str | Path, delete_rejected: bool = False,
             yes: bool = False, dry_run: bool = False,
             mark_accepted: bool = True,
-            now: datetime | None = None) -> CullReport:
+            now: datetime | None = None, progress=None, cancel=None) -> CullReport:
         manifest = VerdictManifest.load(report_path)
         preview = dry_run
         report = CullReport(dry_run=preview or (delete_rejected and not yes),
                             delete_rejected=delete_rejected, reported=manifest.count)
         touched_sessions: set[int] = set()
         journal = None if preview else self._journal_path(now)
+        total = manifest.count
+        emit(progress, "cull", 0, total, "",
+             f"开始回填筛片结果（清单 {total} 帧）")
 
         for row in self._frames.all_frames():
             verdict = self._verdict_for(manifest, row)
             if verdict is None:
                 continue
+            if is_cancelled(cancel):
+                report.cancelled = True
+                break
             report.matched += 1
+            path_label = (row.get("vault_path") or row.get("workspace_path")
+                          or row.get("file_path") or "")
             status = "ACCEPTED" if verdict.accepted else "EXTERNAL_REJECTED"
             if verdict.accepted:
                 report.accepted += 1
@@ -87,9 +99,13 @@ class CullService:
                 touched_sessions.add(int(row["session_id"]))
 
             if verdict.accepted or not delete_rejected:
+                emit(progress, "cull", report.matched, total, path_label, status)
                 continue
+            before = report.deleted
             self._delete_frame(row, verdict.reason, report, journal,
                                dry_run=preview or not yes)
+            message = "已删除判废帧" if report.deleted > before else "判废（未删除）"
+            emit(progress, "cull", report.matched, total, path_label, message)
 
         report.unmatched = max(0, manifest.count - report.matched)
         for session_id in sorted(touched_sessions):
@@ -97,6 +113,9 @@ class CullService:
                 self._rollup(session_id)
         if report.deleted and journal is not None:
             report.log = journal
+        message = (f"已取消，已删除 {report.deleted} 帧"
+                   if report.cancelled else f"回填完成，已删除 {report.deleted} 帧")
+        emit(progress, "cull", report.matched, total, "", message)
         return report
 
     # --- 内部 ---

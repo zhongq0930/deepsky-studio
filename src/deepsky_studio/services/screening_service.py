@@ -82,12 +82,14 @@ class ScreeningService:
         return target
 
     def backfill(self, report_path: str | Path, delete_rejected: bool = False,
-                 yes: bool = False, dry_run: bool = False) -> dict:
+                 yes: bool = False, dry_run: bool = False,
+                 progress=None, cancel=None) -> dict:
         if self._cull is None:
             raise RuntimeError("未装配 cull 服务，无法回填筛片结果")
         archived = self.archive_result(report_path)
         report = self._cull.run(report_path, delete_rejected=delete_rejected,
-                                yes=yes, dry_run=dry_run, mark_accepted=False)
+                                yes=yes, dry_run=dry_run, mark_accepted=False,
+                                progress=progress, cancel=cancel)
         payload = report.as_dict()
         payload["archived_result"] = str(archived)
         return payload

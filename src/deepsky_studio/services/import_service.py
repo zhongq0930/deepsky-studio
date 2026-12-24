@@ -23,6 +23,8 @@ from ..domain.model.naming import (
     split_panel,
     target_from_filename,
 )
+from .progress import is_cancelled
+from .progress import report as emit
 
 _FITS_SUFFIXES = {".fit", ".fits", ".fts"}
 
@@ -76,7 +78,8 @@ class ImportService:
                     site_id: int | None = None,
                     verdict_path: str | Path | None = None,
                     recursive: bool = True,
-                    timezone: str | None = None) -> ImportResult:
+                    timezone: str | None = None,
+                    progress=None, cancel=None) -> ImportResult:
         root = Path(source_dir)
         if not root.exists():
             raise FileNotFoundError(f"素材目录不存在：{root}")
@@ -91,8 +94,12 @@ class ImportService:
         target_cache: dict[str, int] = {}
         records: list[_Record] = []
         unlisted = 0
+        total = len(files)
+        emit(progress, "index", 0, total, "", f"开始入库 {total} 帧")
 
-        for fp in files:
+        for index, fp in enumerate(files, 1):
+            if is_cancelled(cancel):
+                break
             fd = self._reader.read(fp)
             raw_name = (clean_text(fd.object_name)
                         or target_from_filename(fp.name)
@@ -107,6 +114,7 @@ class ImportService:
                 night_date=night, filter=fd.filter or "UNKNOWN",
                 exposure_s=float(fd.exposure_s or 0.0),
             ))
+            emit(progress, "index", index, total, fp, "已读取头信息")
 
         groups: dict[tuple, list[_Record]] = {}
         for rec in records:
@@ -195,6 +203,8 @@ class ImportService:
         result.session_ids = sorted(touched_sessions)
         result.target_ids = sorted(touched_targets)
         result.note = note
+        emit(progress, "index", len(records), total, "",
+             f"入库完成：新 {result.new_frames} / 重复 {result.duplicate_frames}")
         return result
 
     def import_session(self, source_dir: str | Path, device_id: str,
