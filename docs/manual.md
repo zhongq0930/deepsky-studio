@@ -25,9 +25,19 @@ deepsky organize --dir D:\Seestar --yes      # 确认执行，写 logs/organize-
 deepsky organize --undo data/logs/organize-20261222-181500.jsonl
 ```
 
-落位规则：`targets/<目标>/sessions/<夜>_<机身>/<原文件名>`。
+落位规则（第十期）：`targets/<目标>/<机身>/<天文夜>/<原文件名>`。
 目标/夜/机身来自 FITS 头（`OBJECT`/`DATE-OBS`/`INSTRUME`），`--device` 可强制覆盖。
 同名不同尺寸不会覆盖，列在「冲突」里。
+
+旧布局 `targets/<目标>/sessions/<夜>_<机身>/` 仍可读；迁移命令：
+
+```bash
+deepsky layout migrate                 # dry-run：列出目录与文件数
+deepsky layout migrate --yes           # 执行，写 logs/layout-*.jsonl 并更新 DB 路径
+deepsky layout migrate --undo data/logs/layout-20261225-101500.jsonl
+```
+
+GUI 的「素材整理」「配置」页都有「迁移旧目录…」按钮（先预览再确认）和「撤销迁移」。
 
 ## 三、分组
 
@@ -37,8 +47,10 @@ deepsky group --dir data/targets --dry-run
 deepsky group --dir data/targets --verdict 筛片结果.csv   # 外部筛片清单
 ```
 
-产物：`deliver/grouped/<目标>/<机身>/<滤镜>_<曝光>s_g<gain>_bin<bin>/`
+产物：`deliver/grouped/<目标>/<机身>/<滤镜>_<曝光>s_g<gain>_b<bin>/`
 （`manifest.json`、`approved/`、`flagged/`、`screen.log`）。
+加 `--by-night` 时夜成为设备下的独立子层：
+`deliver/grouped/<目标>/<机身>/<天文夜>/<组名>/`。
 默认硬链接，跨盘或文件系统不支持时自动复制；同组尺寸不一致整组拒绝。
 
 ## 四、WBPP 批次
@@ -133,7 +145,7 @@ deepsky-gui --data-root ./data
      ```
    - 源目录与 vault 相同、或 vault 在源目录内时，默认移动会被阻止；
      请改用「仅入库/索引」或换目录。
-   - 「确认执行」把素材移动到 `vault/targets/<目标>/sessions/<夜>_<机身>/`；
+   - 「确认执行」把素材移动到 `vault/targets/<目标>/<机身>/<天文夜>/`；
      勾选「整理后自动入库/索引」会同时写库并匹配计划槽；
    - 「仅入库/索引」不移动文件，只索引已有素材；
    - 「撤销上次整理」按 `logs/organize-*.jsonl` 把文件搬回原目录；

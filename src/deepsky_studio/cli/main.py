@@ -23,6 +23,9 @@
   deepsky pi-subframe --all    批量 SubframeSelector：一次扫描所有组并调用 PI
   deepsky archive              workspace 副本与 master 归档回 vault（默认 dry-run）
   deepsky clean --workspace    清理 workspace/deliver
+
+第十期（目录层级）：
+  deepsky layout migrate       旧 sessions/<夜>_<机身>/ → <目标>/<机身>/<夜>/（默认 dry-run）
 """
 from __future__ import annotations
 
@@ -699,6 +702,55 @@ def cmd_archive(args) -> int:
     return 0 if report.ok else 1
 
 
+def cmd_layout(args) -> int:
+    from ..services.layout_service import LayoutService
+
+    roots, container = _build_container(args)
+    service = LayoutService(roots, container.frame_repo, container.session_repo)
+    try:
+        if args.undo:
+            report = service.undo(args.undo)
+            if args.json:
+                print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+            else:
+                print(f"回滚 {args.undo}")
+                print(f"恢复 {report.moved} 个目录；冲突 {report.conflicts}")
+                for error in report.errors:
+                    print(f"  [失败] {error['path']}: {error['reason']}", file=sys.stderr)
+            return 0 if report.ok else 1
+
+        plan = service.plan()
+        if not args.yes:
+            if args.json:
+                print(json.dumps(plan.as_dict(), ensure_ascii=False, indent=2))
+            else:
+                counts = plan.counts()
+                print(f"vault: {roots.vault_root}")
+                print(f"待迁移 {counts['move']} 个目录 / {counts['files']} 个文件；"
+                      f"冲突 {counts['conflict']}；跳过 {counts['skipped']}")
+                for move in plan.moves:
+                    print(f"  {move.old}\n    -> {move.new}")
+                for conflict in plan.conflicts:
+                    print(f"  [冲突] {conflict['old']}: {conflict['reason']}", file=sys.stderr)
+                print("\nDRY-RUN：未移动任何目录；确认后加 --yes 执行。")
+            return 0
+
+        report = service.apply(plan, dry_run=False)
+        if args.json:
+            print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+        else:
+            print(f"已迁移 {report.moved} 个目录 / {report.files} 个文件；"
+                  f"冲突 {report.conflicts}")
+            print(f"日志: {report.journal}")
+            for error in report.errors:
+                print(f"  [失败] {error['path']}: {error['reason']}", file=sys.stderr)
+            if report.journal:
+                print(f"回滚命令: deepsky layout migrate --undo {report.journal}")
+        return 0 if report.ok else 1
+    finally:
+        container.db.close()
+
+
 def cmd_clean(args) -> int:
     from ..services.archive_service import clean_workspace
 
@@ -1050,6 +1102,16 @@ def build_parser() -> argparse.ArgumentParser:
     clean.add_argument("--yes", action="store_true", help="确认删除")
     clean.add_argument("--json", action="store_true", help="以 JSON 输出")
     clean.set_defaults(func=cmd_clean)
+
+    layout = sub.add_parser("layout", parents=[common], help="目录布局维护")
+    layout_sub = layout.add_subparsers(dest="layout_action", required=True)
+    layout_migrate = layout_sub.add_parser(
+        "migrate", parents=[common],
+        help="旧布局 targets/<目标>/sessions/<夜>_<机身>/ 迁到 <目标>/<机身>/<夜>/")
+    layout_migrate.add_argument("--yes", action="store_true", help="确认执行迁移")
+    layout_migrate.add_argument("--undo", default=None, help="按 JSONL 日志回滚迁移")
+    layout_migrate.add_argument("--json", action="store_true", help="以 JSON 输出")
+    layout_migrate.set_defaults(func=cmd_layout)
 
     mosaic = sub.add_parser("mosaic", parents=[common],
                             help="马赛克面板清单与三断言")

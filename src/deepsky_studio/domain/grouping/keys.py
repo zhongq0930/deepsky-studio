@@ -50,7 +50,7 @@ class GroupKey:
     @property
     def slug(self) -> str:
         return (f"{self.filter}_{_fmt_exposure(self.exposure_s)}s"
-                f"_g{_fmt_gain(self.gain)}_bin{_fmt_binning(self.binning)}")
+                f"_g{_fmt_gain(self.gain)}_b{_fmt_binning(self.binning)}")
 
     @property
     def rel_dir(self) -> str:

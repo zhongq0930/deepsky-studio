@@ -2,7 +2,7 @@
 
 产物结构（第七期，默认写到 workspace，不写 vault）：
 
-    <workspace_root>/deliver/grouped/<目标>/<机身>/[<夜>/]<滤镜>_<曝光>s_g<gain>_bin<bin>/
+    <workspace_root>/deliver/grouped/<目标>/<机身>/[<夜>/]<滤镜>_<曝光>s_g<gain>_b<bin>/
         manifest.csv     分组清单（night 为列；逐帧筛选结论与尺寸）
         manifest.json    同上（机器可读，pi 读它）
         approved.txt     通过帧的原始路径（一行一个）

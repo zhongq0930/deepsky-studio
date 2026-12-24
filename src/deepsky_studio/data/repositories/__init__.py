@@ -4,6 +4,7 @@ service 不写 SQL。每个聚合一个 repo。事务边界在 service（用 Dat
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -547,6 +548,23 @@ class SessionRepo:
     def get(self, session_id: int):
         return self._db.conn.execute("SELECT * FROM session WHERE id=?", (session_id,)).fetchone()
 
+    def replace_source_prefix(self, old_prefix: str, new_prefix: str) -> int:
+        """布局迁移：同步 session.source_dir 前缀，GUI/报告仍能定位旧数据。"""
+        old = str(Path(old_prefix))
+        new = str(Path(new_prefix))
+        pattern = old + os.sep + "%"
+        with self._db.transaction() as conn:
+            rows = conn.execute(
+                "SELECT id FROM session WHERE source_dir = ? OR source_dir LIKE ?",
+                (old, pattern),
+            ).fetchall()
+            for row in rows:
+                conn.execute(
+                    "UPDATE session SET source_dir=REPLACE(source_dir, ?, ?) WHERE id=?",
+                    (old, new, row["id"]),
+                )
+        return len(rows)
+
     def set_plan_slot(self, session_id: int, slot_id: int) -> None:
         """导入自动匹配：把实际 session 关联到计划槽。"""
         with self._db.transaction() as conn:
@@ -729,6 +747,30 @@ class FrameRepo:
             conn.execute(
                 "UPDATE frame SET storage_state='DELETED' WHERE id=?", (frame_id,)
             )
+
+    def replace_path_prefix(self, old_prefix: str, new_prefix: str) -> int:
+        """布局迁移：把 file_path/vault_path/workspace_path 的前缀整体替换。"""
+        old = str(Path(old_prefix))
+        new = str(Path(new_prefix))
+        pattern = old + os.sep + "%"
+        with self._db.transaction() as conn:
+            rows = conn.execute(
+                """SELECT id FROM frame
+                   WHERE file_path = ? OR file_path LIKE ?
+                      OR vault_path = ? OR vault_path LIKE ?
+                      OR workspace_path = ? OR workspace_path LIKE ?""",
+                (old, pattern, old, pattern, old, pattern),
+            ).fetchall()
+            for row in rows:
+                conn.execute(
+                    """UPDATE frame SET
+                         file_path=REPLACE(file_path, ?, ?),
+                         vault_path=REPLACE(vault_path, ?, ?),
+                         workspace_path=REPLACE(workspace_path, ?, ?)
+                       WHERE id=?""",
+                    (old, new, old, new, old, new, row["id"]),
+                )
+        return len(rows)
 
 
 class ChannelRepo:

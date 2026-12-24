@@ -36,8 +36,8 @@ def test_organize_dry_run_apply_and_undo(tmp_path, capsys):
 
     assert main(["organize", "--data-root", str(data), "--dir", str(source),
                  "--device", "seestar-s50", "--yes"]) == 0
-    destination = (data / "targets" / "M42" / "sessions"
-                   / "2026-12-19_seestar-s50" / "a.fit")
+    destination = (data / "targets" / "M42" / "seestar-s50" / "2026-12-19"
+                   / "a.fit")
     assert destination.is_file()
     assert not (source / "a.fit").exists()
 
@@ -63,7 +63,7 @@ def test_group_and_pi_dry_run(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "已落盘" in out
 
-    group_dir = data / "deliver" / "grouped" / "M42" / "seestar-s50" / "HA_600s_g100_bin2"
+    group_dir = data / "deliver" / "grouped" / "M42" / "seestar-s50" / "HA_600s_g100_b2"
     assert (group_dir / "manifest.json").is_file()
     assert (group_dir / "approved" / "a.fit").is_file()
     assert (group_dir / "screen.log").is_file()

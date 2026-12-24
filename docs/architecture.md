@@ -31,8 +31,8 @@ domain 不 import adapters；service 不写 SQL。
 
 ## 产物结构
 
-- 落位：`targets/<目标>/sessions/<夜>_<机身>/<原文件名>`
-- 分组：`deliver/grouped/<目标>/<机身>/<滤镜>_<曝光>s_g<gain>_bin<bin>/`
+- 落位：`targets/<目标>/<机身>/<天文夜>/<原文件名>`（旧 `sessions/<夜>_<机身>/` 只读兼容）
+- 分组：`deliver/grouped/<目标>/<机身>/<滤镜>_<曝光>s_g<gain>_b<bin>/`
   （`manifest.json`、`approved/`、`flagged/`、`screen.log`；硬链接优先，复制兜底）
 - PI：`deliver/pi/<机身>/ledger.json` 与批次输出目录；账本按机身隔离
 - 马赛克：`deliver/mosaic/<目标>/{manifest.json,solve_plan.txt}`

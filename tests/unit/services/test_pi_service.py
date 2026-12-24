@@ -25,7 +25,7 @@ PARAMS = {
 
 
 def group_manifest(tmp_path: Path, device="seestar-s50", target="M42",
-                   slug="HA_600s_g100_bin2") -> Path:
+                   slug="HA_600s_g100_b2") -> Path:
     grouped = tmp_path / "data" / "deliver" / "grouped" / target / device / slug
     grouped.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -44,7 +44,7 @@ def make_service(tmp_path: Path, runner=None) -> PiService:
     return PiService(roots, parse_params(PARAMS), runner=runner)
 
 
-def output_path(roots, target="M42", slug="HA_600s_g100_bin2") -> Path:
+def output_path(roots, target="M42", slug="HA_600s_g100_b2") -> Path:
     return roots.root / "deliver" / "pi" / "seestar-s50" / target / slug / "master" / "master_HA.xisf"
 
 

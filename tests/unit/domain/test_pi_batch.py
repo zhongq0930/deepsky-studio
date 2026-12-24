@@ -36,7 +36,7 @@ RAW_PARAMS = {
 }
 
 
-def group(device="seestar-s50", target="M42", slug="HA_600s_g100_bin2") -> PiGroup:
+def group(device="seestar-s50", target="M42", slug="HA_600s_g100_b2") -> PiGroup:
     return PiGroup(target=target, device=device, group=slug, filter="HA",
                    binning=2, gain=100.0, exposure_s=600.0, frames=12)
 
@@ -63,7 +63,7 @@ def test_build_command_formats_all_placeholders(tmp_path):
     assert command.argv[1] == f"-r={command.output_dir}/wbpp.js"
     assert "--frames=12" in command.argv
     assert command.output_dir == (tmp_path / "deliver" / "pi" / "seestar-s50"
-                                  / "M42" / "HA_600s_g100_bin2")
+                                  / "M42" / "HA_600s_g100_b2")
     assert command.expected_outputs[0] == command.output_dir / "master" / "master_HA.xisf"
 
 

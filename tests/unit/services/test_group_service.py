@@ -49,7 +49,7 @@ def test_group_writes_manifest_approved_and_screen_log(tmp_path):
     assert report.counts()["groups"] == 1
     assert report.counts()["approved"] == 3
 
-    group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_bin2"
+    group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_b2"
     manifest = json.loads((group_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["kind"] == "GROUP_MANIFEST"
     assert manifest["approved_frames"] == 3 and manifest["flagged_frames"] == 0
@@ -73,7 +73,7 @@ def test_group_copy_mode_does_not_link(tmp_path):
     report = GroupService(FakeScanner([scanned(paths[0])]), roots).run(
         tmp_path / "src", mode="copy")
     assert report.links["copy"] == 1
-    group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_bin2"
+    group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_b2"
     link = group_dir / "approved" / paths[0].name
     assert link.is_file()
     assert os.stat(link).st_ino != os.stat(paths[0]).st_ino
@@ -91,7 +91,7 @@ def test_verdict_marks_flagged_frames(tmp_path):
         tmp_path / "src", verdict=verdict)
     assert report.counts()["approved"] == 1 and report.counts()["flagged"] == 1
 
-    group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_bin2"
+    group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_b2"
     assert (group_dir / "approved" / "f0.fit").is_file()
     assert (group_dir / "flagged" / "f1.fit").is_file()
     assert "外部筛片判废" in (group_dir / "screen.log").read_text(encoding="utf-8")

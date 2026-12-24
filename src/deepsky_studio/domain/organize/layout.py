@@ -1,9 +1,11 @@
 """素材落位规则（纯函数，零 IO）。
 
-目录约定（第三期，沿用第一期数据根）：
+目录约定（第十期）：
 
-    <data_root>/targets/<目标>/sessions/<夜>_<机身>/<原始文件名>
+    <vault_root>/targets/<目标>/<机身>/<天文夜>/<原始文件名>
 
+旧布局 `targets/<目标>/sessions/<夜>_<机身>/` 仍可读，由
+`services/layout_service` 的 `deepsky layout migrate` 迁到新布局。
 这里只产出移动计划；执行、日志与回滚由 services/organize_service 负责。
 """
 from __future__ import annotations
@@ -35,6 +37,14 @@ def normalize_device(value: object) -> str:
 
 
 def session_dir(root: str | Path, target: str, night: str, device: str) -> Path:
+    """新布局：目标/机身/夜，夜是机身下的独立子层。"""
+    return (Path(root) / "targets" / safe_component(target)
+            / safe_component(normalize_device(device)) / safe_component(night))
+
+
+def legacy_session_dir(root: str | Path, target: str, night: str,
+                       device: str) -> Path:
+    """旧布局：目标/sessions/夜_机身（只读兼容，迁移时用）。"""
     return (Path(root) / "targets" / safe_component(target) / "sessions"
             / f"{safe_component(night)}_{safe_component(device)}")
 

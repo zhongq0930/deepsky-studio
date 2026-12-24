@@ -9,7 +9,7 @@ from deepsky_studio.app.paths import DataRoots, default_resources
 from deepsky_studio.services.pi_subframe_service import PiSubframeService
 
 
-def make_group(roots, target="M42", slug="HA_600s_g100_bin2",
+def make_group(roots, target="M42", slug="HA_600s_g100_b2",
                device="seestar-s50") -> Path:
     group_dir = roots.grouped / target / device / slug
     group_dir.mkdir(parents=True, exist_ok=True)
@@ -36,7 +36,7 @@ def make_service(tmp_path, runner=None):
 def test_batch_generates_one_script_for_all_groups(tmp_path):
     service, roots = make_service(tmp_path)
     first = make_group(roots, "M42")
-    second = make_group(roots, "M31", slug="OIII_300s_g100_bin1")
+    second = make_group(roots, "M31", slug="OIII_300s_g100_b1")
 
     report = service.run(all_groups=True)
 
@@ -65,7 +65,7 @@ def test_batch_run_requires_each_group_csv(tmp_path):
 
     service, roots = make_service(tmp_path, runner=runner)
     group_dirs.append(make_group(roots, "M42"))
-    group_dirs.append(make_group(roots, "M31", slug="OIII_300s_g100_bin1"))
+    group_dirs.append(make_group(roots, "M31", slug="OIII_300s_g100_b1"))
 
     report = service.run(all_groups=True, execute=True)
 

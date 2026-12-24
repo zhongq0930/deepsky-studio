@@ -1,7 +1,7 @@
 """organize 服务：扫描 → 生成落位计划 → 确认后执行 → 按日志回滚。
 
 纪律（第七期）：
-- 落位目录只在 vault 内：`<vault_root>/targets/<目标>/sessions/<夜>_<机身>/`，
+- 落位目录只在 vault 内：`<vault_root>/targets/<目标>/<机身>/<天文夜>/`，
   默认 dry-run，`--yes` 才移动，绝不把素材移出 vault；
 - `--in-place` / `--index-only` 只入库不改文件（in-place 要求素材已在 vault 内）；
 - 每次执行写 JSONL 日志（data_root/logs/organize-<时间>.jsonl），undo 按日志逆序搬回；

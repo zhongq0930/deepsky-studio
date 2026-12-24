@@ -103,6 +103,36 @@ class GuiFacade:
         self._container.import_service.set_roots(roots)
         roots.ensure()
 
+    # --- 旧布局迁移（第十期） ---
+    def layout_preview(self) -> dict:
+        service = self._layout_service()
+        return service.plan().as_dict()
+
+    def layout_migrate(self, confirm: bool = False, undo: str | None = None) -> dict:
+        service = self._layout_service()
+        if undo:
+            return service.undo(undo).as_dict()
+        plan = service.plan()
+        if not confirm:
+            return {"dry_run": True, **plan.as_dict()}
+        return service.apply(plan, dry_run=False).as_dict()
+
+    def layout_undo(self, journal: str | None = None) -> dict:
+        path = journal or self.layout_last_journal()
+        if not path:
+            raise FileNotFoundError("没有可回滚的布局迁移日志")
+        return self._layout_service().undo(path).as_dict()
+
+    def layout_last_journal(self) -> str | None:
+        logs = sorted(self.roots.logs.glob("layout-*.jsonl"))
+        return str(logs[-1]) if logs else None
+
+    def _layout_service(self):
+        from ..services.layout_service import LayoutService
+
+        return LayoutService(self.roots, self._container.frame_repo,
+                             self._container.session_repo)
+
     def device_ids(self) -> list[str]:
         return [device.id for device in self._container.device_repo.list()]
 

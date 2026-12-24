@@ -1,7 +1,8 @@
 """可配置数据根：vault（云同步）+ workspace（本地临时）双根（第七期）。
 
     <vault_root>/                   云同步目录：唯一长期保存素材的地方
-      targets/<目标>/sessions/<夜>_<机身>/
+      targets/<目标>/<机身>/<天文夜>/  第十期布局（夜是机身下的子层）
+      targets/<目标>/sessions/<夜>_<机身>/  旧布局，只读兼容（layout migrate）
       stacks/                       archive 归档的 master（由 workspace 复制/移动而来）
 
     <workspace_root>/               本地临时目录：与 vault 同盘时才能硬链接
@@ -159,7 +160,22 @@ class DataRoots:
         return self.targets / _safe_component(target)
 
     def session_dir(self, target: str, night: str, device: str) -> Path:
-        return self.target_dir(target) / "sessions" / f"{_safe_component(night)}_{_safe_component(device)}"
+        """第十期布局：targets/<目标>/<机身>/<天文夜>/（夜是机身下的子层）。"""
+        return (self.target_dir(target) / _safe_component(device)
+                / _safe_component(night))
+
+    def legacy_session_dir(self, target: str, night: str, device: str) -> Path:
+        """旧布局（第三~九期）：targets/<目标>/sessions/<夜>_<机身>/，只读兼容。"""
+        return (self.target_dir(target) / "sessions"
+                / f"{_safe_component(night)}_{_safe_component(device)}")
+
+    def resolve_session_dir(self, target: str, night: str, device: str) -> Path:
+        """路径解析兼容新旧布局：新布局存在用新的，否则回落到旧布局。"""
+        new = self.session_dir(target, night, device)
+        if new.exists():
+            return new
+        legacy = self.legacy_session_dir(target, night, device)
+        return legacy if legacy.exists() else new
 
     def ensure(self) -> list[Path]:
         """创建固定目录树；目标 session 目录按需创建。返回本次确保的目录列表。"""

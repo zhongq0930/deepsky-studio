@@ -48,7 +48,7 @@ def test_data_roots_session_dir_layout(tmp_path):
     roots = DataRoots.resolve(tmp_path)
     roots.ensure()
     session = roots.ensure_session_dir("M 42", "2026-10-13", "seestar-s50")
-    assert session == tmp_path / "targets" / "M 42" / "sessions" / "2026-10-13_seestar-s50"
+    assert session == tmp_path / "targets" / "M 42" / "seestar-s50" / "2026-10-13"
     assert session.is_dir()
 
 

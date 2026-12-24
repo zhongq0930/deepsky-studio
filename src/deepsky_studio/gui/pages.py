@@ -92,6 +92,29 @@ def _warn(parent, text: str) -> None:
     QMessageBox.warning(parent, "提示", text)
 
 
+def _migrate_layout(parent, facade, status: QLabel) -> None:
+    """旧布局迁移：先预览，再确认执行（GUI 只调 facade）。"""
+    data = facade.layout_preview()
+    counts = data["counts"]
+    if not counts["move"]:
+        status.setText("没有旧布局目录需要迁移。")
+        return
+    preview = "\n".join(f"  {move['old']} -> {move['new']}"
+                        for move in data["moves"][:5])
+    status.setText(f"待迁移 {counts['move']} 个目录 / {counts['files']} 个文件；"
+                   f"冲突 {counts['conflict']}\n{preview}")
+    if not _confirm(parent, "迁移旧目录",
+                    f"将把 {counts['move']} 个旧目录迁到 目标/机身/夜 布局，"
+                    f"并更新数据库路径。\n继续？"):
+        return
+    report = facade.layout_migrate(confirm=True)
+    text = f"已迁移 {report['moved']} 个目录 / {report['files']} 个文件；日志：{report['journal']}"
+    if report["errors"]:
+        text += "\n失败：\n" + "\n".join(
+            f"  {error['path']}: {error['reason']}" for error in report["errors"][:5])
+    status.setText(text)
+
+
 # --- 素材整理 ---
 class OrganizePage(QWidget):
     def __init__(self, facade, parent=None):
@@ -146,8 +169,11 @@ class OrganizePage(QWidget):
         self.undo_button.clicked.connect(self.undo)
         self.index_button = QPushButton("仅入库/索引")
         self.index_button.clicked.connect(self.index_only)
+        self.layout_button = QPushButton("迁移旧目录…")
+        self.layout_button.clicked.connect(
+            lambda: _migrate_layout(self, self._facade, self.status))
         for button in (self.preview_button, self.apply_button,
-                       self.undo_button, self.index_button):
+                       self.undo_button, self.index_button, self.layout_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
         layout.addLayout(buttons)
@@ -634,6 +660,18 @@ class ConfigPage(TablePage):
         self.save_roots_button = QPushButton("保存路径到配置")
         self.save_roots_button.clicked.connect(self.save_roots)
         form.addRow("", self.save_roots_button)
+
+        migrate_row = QHBoxLayout()
+        self.layout_button = QPushButton("迁移旧目录…")
+        self.layout_button.clicked.connect(
+            lambda: _migrate_layout(self, self._facade, self.roots_status))
+        self.layout_undo_button = QPushButton("撤销迁移")
+        self.layout_undo_button.clicked.connect(self.undo_layout)
+        migrate_row.addWidget(self.layout_button)
+        migrate_row.addWidget(self.layout_undo_button)
+        migrate_row.addStretch(1)
+        form.addRow("布局", migrate_row)
+
         self.roots_status = QLabel()
         self.roots_status.setWordWrap(True)
         form.addRow("", self.roots_status)
@@ -659,6 +697,16 @@ class ConfigPage(TablePage):
         self.roots_status.setText(f"已保存：vault={settings['vault_root']}\n"
                                   f"workspace={settings['workspace_root']}")
         super().reload()
+
+    def undo_layout(self) -> None:
+        if not _confirm(self, "撤销迁移", "按最近的布局迁移日志把目录搬回旧布局？"):
+            return
+        try:
+            report = self._facade.layout_undo()
+        except (FileNotFoundError, OSError, ValueError) as exc:
+            self.roots_status.setText(f"撤销迁移失败：{exc}")
+            return
+        self.roots_status.setText(f"已回滚 {report['moved']} 个目录；冲突 {report['conflicts']}")
 
 
 def build_config_page(facade) -> ConfigPage:

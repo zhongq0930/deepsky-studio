@@ -50,7 +50,7 @@ def test_main_chain_organize_screen_backfill_progress(env):
     applied = facade.organize_apply(str(source), "seestar-s50", index=True)
     assert applied["moved"] == 2 and not applied["errors"]
     assert applied["index"]["new"] == 2
-    session_dirs = list((roots.targets / "M42" / "sessions").iterdir())
+    session_dirs = list((roots.targets / "M42" / "seestar-s50").iterdir())
     assert session_dirs and all(p.is_dir() for p in session_dirs)
 
     exported = facade.screen_export()
@@ -68,9 +68,9 @@ def test_main_chain_organize_screen_backfill_progress(env):
 
     statuses = {row["file_path"]: row["qc_status"]
                 for row in facade._container.frame_repo.all_frames()}
-    assert statuses[str(next((roots.targets / "M42" / "sessions").rglob("a.fit")))] == \
+    assert statuses[str(next((roots.targets / "M42" / "seestar-s50").rglob("a.fit")))] == \
         "EXTERNAL_REJECTED"
-    assert statuses[str(next((roots.targets / "M42" / "sessions").rglob("b.fit")))] == \
+    assert statuses[str(next((roots.targets / "M42" / "seestar-s50").rglob("b.fit")))] == \
         "ACCEPTED"
 
     channels = {row["target"]: row for row in facade.channel_rows()}
@@ -86,7 +86,7 @@ def test_screen_delete_rejected_requires_confirm(env):
     report.write_text("File,Status\na.fit,0\nb.fit,1\n", encoding="utf-8")
 
     preview = facade.screen_backfill(str(report), delete_rejected=True, confirm=False)
-    rejected_file = next((roots.targets / "M42" / "sessions").rglob("a.fit"))
+    rejected_file = next((roots.targets / "M42" / "seestar-s50").rglob("a.fit"))
     assert rejected_file.is_file()
     assert str(rejected_file) in preview["planned_deletes"]
     assert preview["deleted"] == 0

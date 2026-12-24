@@ -73,7 +73,7 @@ def test_group_defaults_to_workspace_and_only_accepted_or_unscreened(tmp_path):
     assert counts["excluded_rejected"] == 1
     assert counts["excluded_deleted"] == 1
 
-    group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_bin2"
+    group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_b2"
     assert group_dir.is_dir()
     assert not (roots.vault_root / "deliver").exists()  # 不写 vault
 
@@ -100,7 +100,7 @@ def test_include_rejected_collects_flagged_frames(tmp_path):
 
     counts = report.counts()
     assert counts["approved"] == 2 and counts["flagged"] == 1
-    group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_bin2"
+    group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_b2"
     flagged = (group_dir / "flagged.txt").read_text(encoding="utf-8").splitlines()
     assert flagged == [str(paths["rejected"])]
     assert (group_dir / "flagged" / "rejected.fit").is_file()
@@ -120,12 +120,15 @@ def test_by_night_adds_night_to_group_key_and_path(tmp_path):
 
     assert report.counts()["groups"] == 2
     expected = {
-        roots.grouped / "M42" / "seestar-s50" / night / "HA_600s_g100_bin2"
+        roots.grouped / "M42" / "seestar-s50" / night / "HA_600s_g100_b2"
         for night in ("2026-12-19", "2026-12-20")
     }
     assert {Path(group["dir"]) for group in report.groups} == expected
     for group in report.groups:
         assert group["night"] in ("2026-12-19", "2026-12-20")
         group_dir = Path(group["dir"])
+        assert all("2026-12-19_seestar-s50" not in part
+                   and "2026-12-20_seestar-s50" not in part
+                   for part in group_dir.parts)
         assert (group_dir / "approved.txt").is_file()
         assert (group_dir / "manifest.csv").is_file()

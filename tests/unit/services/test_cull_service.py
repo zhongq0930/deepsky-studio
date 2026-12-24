@@ -40,7 +40,7 @@ def env(tmp_path):
 
 
 def add_frame(db, roots, session_id, name, storage="VAULT"):
-    vault_path = roots.targets / "M42" / "sessions" / "2026-12-19_seestar-s50" / name
+    vault_path = roots.targets / "M42" / "seestar-s50" / "2026-12-19" / name
     vault_path.parent.mkdir(parents=True, exist_ok=True)
     vault_path.write_bytes(b"x" * 8)
     workspace_path = None

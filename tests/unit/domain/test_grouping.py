@@ -28,12 +28,12 @@ def frame(path: Path, target="M42", device="seestar-s50", filter="HA",
 
 def test_group_key_slug_covers_all_dimensions():
     key = group_key(frame(Path("/x/a.fit")))
-    assert key.slug == "HA_600s_g100_bin2"
-    assert key.rel_dir == "M42/seestar-s50/HA_600s_g100_bin2"
+    assert key.slug == "HA_600s_g100_b2"
+    assert key.rel_dir == "M42/seestar-s50/HA_600s_g100_b2"
 
     key2 = group_key(frame(Path("/x/b.fit"), filter="OIII", exposure=10.5,
                            gain=None, binning=None))
-    assert key2.slug == "OIII_10.5s_gNA_binNA"
+    assert key2.slug == "OIII_10.5s_gNA_bNA"
     assert key2 != key
 
 
@@ -74,4 +74,4 @@ def test_summarize_counts_and_integration():
     summary = summarize(key, frames)
     assert summary.total == 3 and summary.approved == 2 and summary.flagged == 1
     assert summary.approved_h == pytest.approx(1200 / 3600)
-    assert summary.as_dict()["slug"] == "HA_600s_g100_bin2"
+    assert summary.as_dict()["slug"] == "HA_600s_g100_b2"

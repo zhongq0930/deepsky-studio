@@ -18,6 +18,7 @@ deepsky group --by-night                   # 分组落盘到 workspace/deliver/g
 deepsky pi-subframe --all --run            # 批量筛片：所有组一次生成并调用 PI
 deepsky cull --report subframe.csv --delete-rejected --yes   # 判废并删除
 deepsky archive --yes                      # workspace 副本与 master 归档回 vault
+deepsky layout migrate                     # 旧 sessions/<夜>_<机身>/ → <目标>/<机身>/<夜>/
 deepsky pi --run                           # WBPP 批次
 deepsky mosaic check --dir ./mosaic        # 马赛克三断言
 ```
@@ -44,11 +45,13 @@ deepsky-gui --data-root ./data
 
 ```
 <vault_root>/                 云同步目录：素材长期保存
-  targets/<目标>/sessions/<夜>_<机身>/
+  targets/<目标>/<机身>/<天文夜>/         第十期布局（夜是机身下的子层）
+  targets/<目标>/sessions/<夜>_<机身>/    旧布局，只读兼容；用 layout migrate 迁移
   stacks/  finals/            archive 归档的 master / 成品
 
 <workspace_root>/             本地临时工作区（与 vault 同盘才能硬链接）
-  deliver/grouped/<目标>/<机身>/[<夜>/]<滤镜>_<曝光>s_g<gain>_bin<bin>/
+  deliver/grouped/<目标>/<机身>/<滤镜>_<曝光>s_g<gain>_b<bin>/
+  deliver/grouped/<目标>/<机身>/<天文夜>/<组名>/   加 --by-night 时
   deliver/pi/<机身>/           WBPP 账本、SubframeSelector 批量脚本
   deliver/mosaic/  deliver/reports/
   stacks/<机身>/<目标>/<组>/    PI master 先落本地，由 archive 归档
@@ -56,6 +59,9 @@ deepsky-gui --data-root ./data
 
 <data_root>/library.db        索引库与元数据（plans/profiles/rules/logs）
 ```
+
+旧布局迁移：`deepsky layout migrate`（默认 dry-run，`--yes` 执行，
+`--undo logs/layout-*.jsonl` 回滚），GUI 的素材整理/配置页也有「迁移旧目录…」入口。
 
 `--vault-root` / `--workspace-root` 或 `DEEPSKY_VAULT_ROOT` / `DEEPSKY_WORKSPACE_ROOT`
 指定双根；都不给时都回落到 `--data-root`，与旧版行为一致。

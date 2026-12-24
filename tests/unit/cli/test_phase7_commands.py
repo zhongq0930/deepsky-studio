@@ -14,10 +14,10 @@ def roots_args(tmp_path):
 
 def test_pi_subframe_all_dry_run_lists_one_batch(tmp_path, capsys):
     group_dir = (tmp_path / "ws" / "deliver" / "grouped" / "M42"
-                 / "seestar-s50" / "HA_600s_g100_bin2")
+                 / "seestar-s50" / "HA_600s_g100_b2")
     group_dir.mkdir(parents=True)
     (group_dir / "manifest.json").write_text(json.dumps({
-        "target": "M42", "device": "seestar-s50", "slug": "HA_600s_g100_bin2",
+        "target": "M42", "device": "seestar-s50", "slug": "HA_600s_g100_b2",
         "filter": "HA", "exposure_s": 600.0, "gain": 100.0, "binning": 2,
         "total_frames": 2,
     }), encoding="utf-8")
