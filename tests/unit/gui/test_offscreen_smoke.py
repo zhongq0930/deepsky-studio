@@ -42,11 +42,13 @@ def test_main_window_builds_eight_pages_offscreen(tmp_path):
 def test_write_pages_expose_main_chain_buttons(tmp_path):
     app, facade, window = make_window(tmp_path)
     try:
+        assert facade.storage_configured() is False
         organize = window.pages["素材整理"]
         assert organize.preview_button.text() == "预览"
         assert organize.apply_button.text() == "确认执行"
         assert organize.undo_button.text() == "撤销上次整理"
         assert organize.index_button.text() == "仅入库/索引"
+        assert "尚未配置" in organize.status.text()
 
         screen = window.pages["筛片"]
         assert screen.export_button.text() == "导出筛片清单"
@@ -62,6 +64,45 @@ def test_write_pages_expose_main_chain_buttons(tmp_path):
         assert advanced.group_button.text() == "分组预览（可选）"
         advanced.group_preview()
         assert "groups=" in advanced.status.text() or "分组预览" in advanced.status.text()
+    finally:
+        window.close()
+        facade.close()
+        assert app is not None
+
+
+def test_organize_page_saves_roots_and_shows_preflight_paths(tmp_path):
+    import numpy as np
+    from astropy.io import fits
+
+    app, facade, window = make_window(tmp_path)
+    try:
+        page = window.pages["素材整理"]
+        vault, workspace = tmp_path / "vault", tmp_path / "ws"
+        page.vault_edit.setText(str(vault))
+        page.workspace_edit.setText(str(workspace))
+        page.save_roots_button.click()
+        assert facade.roots.vault_root == vault.resolve()
+        assert "已保存" in page.status.text()
+
+        config = window.pages["配置"]
+        config.reload()
+        assert config.vault_edit.text() == str(vault.resolve())
+
+        # 源目录 = vault：应给出带路径的阻止提示
+        source = tmp_path / "shots"
+        source.mkdir()
+        hdu = fits.PrimaryHDU(data=np.zeros((4, 4), dtype=np.int16))
+        hdu.header["OBJECT"] = "M42"
+        hdu.writeto(source / "a.fit")
+        page.vault_edit.setText(str(source))
+        page.save_roots_button.click()
+        page.source_edit.setText(str(source))
+        page.preview()
+
+        text = page.status.text()
+        assert "预检结果" in text
+        assert str(source.resolve()) in text
+        assert "仅入库/索引" in text
     finally:
         window.close()
         facade.close()

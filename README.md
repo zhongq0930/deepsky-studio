@@ -28,8 +28,10 @@ deepsky mosaic check --dir ./mosaic        # 马赛克三断言
 deepsky-gui --data-root ./data
 ```
 
-1. **素材整理**：选源目录 → 预览（目标/夜/机身/将移动数量）→ 确认执行（只在 vault 内落位）
-   → 自动入库/索引（匹配计划槽）；误操作可「撤销上次整理」。
+1. **素材整理**：先选 vault / workspace 并「保存路径到配置」（配置页同样可改）→ 选源目录 → 预览
+   （目标/夜/机身/将移动数量 + 可写性/重叠/只读/云占位预检，错误带具体路径与建议）
+   → 确认执行（只在 vault 内落位）→ 自动入库/索引；源与 vault 重叠时阻止移动，可改用「仅入库/索引」。
+   部分失败会保留已移动清单与可撤销日志。
 2. **筛片**：导出 `vault/targets/screen/screen_input.csv`（路径/目标/夜/机身/滤镜/曝光）
    → 用 PI SubframeSelector 或 AstroStack 筛片 → 回填结果 CSV（只标判废，通过帧照常计进度）
    → 可选删除判废帧（默认预演 + 二次确认）。结果会归档到同目录 `screen_result.csv`。

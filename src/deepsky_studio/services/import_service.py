@@ -204,6 +204,10 @@ class ImportService:
         session_id = result.session_ids[0] if result.session_ids else None
         return session_id, result.new_frames, result.duplicate_frames
 
+    def set_roots(self, roots) -> None:
+        """GUI 在配置页改双根后同步，保证入库时 vault/workspace 判定正确。"""
+        self._roots = roots
+
     def rollup_hours(self, session_id: int) -> float:
         """重算 session 有效积分（只计通过帧）。"""
         effective_h = self._refresh_session(session_id, None)

@@ -13,6 +13,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+from ..app.paths import DataRoots
+from ..services.preflight_service import PreflightError, PreflightService
+
+_STORAGE_KEY = "storage_roots"
+
 
 @dataclass
 class SetupSpec:
@@ -29,6 +34,19 @@ class SetupSpec:
 class GuiFacade:
     def __init__(self, container):
         self._container = container
+        self._preflight = PreflightService()
+        initial = container.roots
+        self._explicit_roots = (initial.vault_root != initial.root
+                                or initial.workspace_root != initial.root)
+        saved = container.settings_repo.get_json(_STORAGE_KEY) or {}
+        self._storage_configured = bool(saved) or self._explicit_roots
+        if saved and not self._explicit_roots:
+            try:
+                self._apply_roots(DataRoots.resolve(
+                    initial.root, vault_root=saved.get("vault_root"),
+                    workspace_root=saved.get("workspace_root")))
+            except OSError:
+                self._storage_configured = False
         container.roots.ensure()
         self._plan_preview: list[dict] | None = None
         self._plan_device: str | None = None
@@ -47,34 +65,82 @@ class GuiFacade:
     def roots(self):
         return self._container.roots
 
+    # --- 双根配置（第九期） ---
+    def storage_configured(self) -> bool:
+        return self._storage_configured
+
+    def storage_settings(self) -> dict:
+        return {
+            "vault_root": str(self.roots.vault_root),
+            "workspace_root": str(self.roots.workspace_root),
+            "configured": self.storage_configured(),
+        }
+
+    def save_storage_roots(self, vault_root: str, workspace_root: str) -> dict:
+        vault_root = str(Path(vault_root).expanduser().resolve())
+        workspace_root = str(Path(workspace_root).expanduser().resolve())
+        issues = []
+        issues += self._preflight.validate_root(vault_root, "vault")
+        issues += self._preflight.validate_root(workspace_root, "workspace")
+        if issues:
+            raise ValueError("\n".join(issue.text() for issue in issues))
+        new_roots = DataRoots.resolve(self.roots.root, vault_root=vault_root,
+                                      workspace_root=workspace_root)
+        self._apply_roots(new_roots)
+        self._container.settings_repo.set_json(_STORAGE_KEY, {
+            "vault_root": str(new_roots.vault_root),
+            "workspace_root": str(new_roots.workspace_root),
+        })
+        self._storage_configured = True
+        return self.storage_settings()
+
+    def preflight_storage(self, source: str) -> dict:
+        return self._preflight.check(
+            source, self.roots.vault_root, self.roots.workspace_root).as_dict()
+
+    def _apply_roots(self, roots: DataRoots) -> None:
+        self._container.roots = roots
+        self._container.import_service.set_roots(roots)
+        roots.ensure()
+
     def device_ids(self) -> list[str]:
         return [device.id for device in self._container.device_repo.list()]
 
     # --- 素材整理（写） ---
     def organize_preview(self, source: str, device: str | None = None) -> dict:
+        preflight = self._preflight.check(
+            source, self.roots.vault_root, self.roots.workspace_root)
         service = self._organize_service(device)
-        preview = service.preview(source)
+        preview = service.preview(source) if not preflight.blocking else {
+            "source": str(source), "counts": {}, "groups": [], "plan": None}
         plan = preview["plan"]
         moves = [{"source": str(a.source), "destination": str(a.destination)}
-                 for a in plan.actions[:200]]
+                 for a in (plan.actions[:200] if plan else [])]
         return {
             "source": preview["source"],
             "vault_root": str(self.roots.vault_root),
+            "workspace_root": str(self.roots.workspace_root),
+            "preflight": preflight.as_dict(),
             "counts": preview["counts"],
             "groups": preview["groups"],
             "moves": moves,
             "conflicts": [{"source": str(a.source), "reason": reason}
-                          for a, reason in plan.conflicts],
+                          for a, reason in (plan.conflicts if plan else [])],
         }
 
     def organize_apply(self, source: str, device: str, index: bool = True) -> dict:
         device = device or (self.device_ids()[0] if self.device_ids() else "seestar-s50")
+        preflight = self._preflight.check(
+            source, self.roots.vault_root, self.roots.workspace_root)
+        if preflight.blocking:
+            raise PreflightError(preflight)
         service = self._organize_service(device)
         plan = service.plan(source)
         report = service.apply(plan)
         self._last_journal = report.journal
         payload = {
             "moved": report.moved,
+            "moved_files": report.moved_files,
             "skipped": report.skipped,
             "conflicts": report.conflicts,
             "journal": str(report.journal) if report.journal else None,

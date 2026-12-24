@@ -97,6 +97,7 @@ class OrganizePage(QWidget):
     def __init__(self, facade, parent=None):
         super().__init__(parent)
         self._facade = facade
+        self._last_preflight: dict | None = None
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("素材整理：下载素材 → 整理到 vault（先预览，再确认执行）"))
 
@@ -108,6 +109,27 @@ class OrganizePage(QWidget):
         browse.clicked.connect(lambda: _pick_directory(self, self.source_edit))
         source_row.addWidget(browse)
         form.addRow("源目录", source_row)
+
+        self.vault_edit = QLineEdit()
+        vault_row = QHBoxLayout()
+        vault_row.addWidget(self.vault_edit, 1)
+        vault_browse = QPushButton("选择…")
+        vault_browse.clicked.connect(lambda: _pick_directory(self, self.vault_edit))
+        vault_row.addWidget(vault_browse)
+        form.addRow("vault", vault_row)
+
+        self.workspace_edit = QLineEdit()
+        workspace_row = QHBoxLayout()
+        workspace_row.addWidget(self.workspace_edit, 1)
+        workspace_browse = QPushButton("选择…")
+        workspace_browse.clicked.connect(lambda: _pick_directory(self, self.workspace_edit))
+        workspace_row.addWidget(workspace_browse)
+        form.addRow("workspace", workspace_row)
+
+        self.save_roots_button = QPushButton("保存路径到配置")
+        self.save_roots_button.clicked.connect(self.save_roots)
+        form.addRow("", self.save_roots_button)
+
         self.device_combo = QComboBox()
         form.addRow("机身", self.device_combo)
         self.index_check = QCheckBox("整理后自动入库/索引（匹配计划槽）")
@@ -150,9 +172,30 @@ class OrganizePage(QWidget):
             if index >= 0:
                 self.device_combo.setCurrentIndex(index)
         self.device_combo.blockSignals(False)
-        self.status.setText(
-            f"vault：{self._facade.roots.vault_root}\n"
-            f"筛片清单目录：{self._facade.roots.screen}")
+
+        settings = self._facade.storage_settings()
+        self.vault_edit.setText(settings["vault_root"])
+        self.workspace_edit.setText(settings["workspace_root"])
+        if settings["configured"]:
+            self.status.setText(
+                f"vault：{settings['vault_root']}\n"
+                f"workspace：{settings['workspace_root']}\n"
+                f"筛片清单目录：{self._facade.roots.screen}")
+        else:
+            self.status.setText(
+                "尚未配置 vault / workspace。\n"
+                "请先选择两个目录并点「保存路径到配置」，再执行整理。")
+
+    def save_roots(self) -> None:
+        try:
+            settings = self._facade.save_storage_roots(
+                self.vault_edit.text().strip(), self.workspace_edit.text().strip())
+        except (OSError, ValueError) as exc:
+            self.status.setText(f"保存路径失败：\n{exc}")
+            _warn(self, f"保存路径失败：\n{exc}")
+            return
+        self.status.setText(f"已保存：vault={settings['vault_root']}\n"
+                            f"workspace={settings['workspace_root']}")
 
     def _device(self) -> str:
         return self.device_combo.currentText()
@@ -166,23 +209,31 @@ class OrganizePage(QWidget):
         except (FileNotFoundError, RuntimeError, ValueError) as exc:
             self.status.setText(f"预览失败：{exc}")
             return None
+        self._last_preflight = data.get("preflight")
         rows = data["groups"]
         self.groups.setRowCount(len(rows))
         for row_index, row in enumerate(rows):
             for column_index, key in enumerate(("target", "night", "device", "frames")):
                 self.groups.setItem(row_index, column_index,
                                     QTableWidgetItem(str(row[key])))
-        counts = data["counts"]
-        self.status.setText(
-            f"扫描 {data['source']}\n"
-            f"将移动 {counts.get('move', 0)} 帧；重复 {counts.get('duplicate', 0)}；"
-            f"冲突 {counts.get('conflict', 0)}；跳过 {counts.get('skipped', 0)}\n"
-            f"落位根：{data['vault_root']}（只在 vault 内整理）")
+        counts = data["counts"] or {}
+        lines = [f"扫描 {data['source']}",
+                 f"将移动 {counts.get('move', 0)} 帧；重复 {counts.get('duplicate', 0)}；"
+                 f"冲突 {counts.get('conflict', 0)}；跳过 {counts.get('skipped', 0)}"]
+        preflight = data.get("preflight") or {}
+        if preflight.get("issues"):
+            lines.append("")
+            lines.append("预检结果：")
+            lines.append(preflight.get("errors_text") or "")
+        self.status.setText("\n".join(lines))
         return data
 
     def apply(self) -> None:
         if not self._source():
             _warn(self, "请先选择源目录")
+            return
+        if not self._facade.storage_configured():
+            _warn(self, "尚未配置 vault / workspace，请先在上方选择目录并保存。")
             return
         if not _confirm(self, "确认整理",
                         f"将把素材移动到 vault：\n{self._facade.roots.vault_root}\n继续？"):
@@ -190,16 +241,27 @@ class OrganizePage(QWidget):
         try:
             result = self._facade.organize_apply(
                 self._source(), self._device(), index=self.index_check.isChecked())
-        except (FileNotFoundError, RuntimeError, ValueError) as exc:
+        except ValueError as exc:
+            self.status.setText(f"整理被阻止：\n{exc}")
+            _warn(self, str(exc))
+            return
+        except (FileNotFoundError, RuntimeError) as exc:
             self.status.setText(f"整理失败：{exc}")
             return
         text = (f"已移动 {result['moved']} 帧；冲突 {result['conflicts']}；"
                 f"日志：{result['journal']}")
+        if result["moved_files"]:
+            text += "\n已移动清单：\n" + "\n".join(
+                f"  {item['source']} -> {item['destination']}"
+                for item in result["moved_files"][:10])
+            if len(result["moved_files"]) > 10:
+                text += f"\n  …共 {len(result['moved_files'])} 条"
         if result["index"]:
             indexed = result["index"]
             text += (f"\n入库 {indexed['new']} 帧；匹配计划槽 {indexed['matched_slots']} 个")
         if result["errors"]:
-            text += f"\n失败：{'; '.join(result['errors'][:3])}"
+            text += (f"\n部分失败（已移动的文件仍可撤销）：\n"
+                     + "\n".join(result["errors"][:5]))
         self.status.setText(text)
 
     def undo(self) -> None:
@@ -544,11 +606,63 @@ class AdvancedPage(QWidget):
 
 
 # --- 配置 ---
-def build_config_page(facade) -> TablePage:
-    page = TablePage("配置", lambda: facade.config_rows(),
-                     ("kind", "name", "detail", "site"))
-    page.layout().addWidget(QLabel(f"数据根：{facade.data_root()}"))
-    return page
+class ConfigPage(TablePage):
+    def __init__(self, facade, parent=None):
+        super().__init__("配置", facade.config_rows, ("kind", "name", "detail", "site"),
+                         parent=parent)
+        self._facade = facade
+        panel = QWidget()
+        form = QFormLayout(panel)
+        form.addRow(QLabel(f"数据根：{facade.data_root()}"))
+
+        self.vault_edit = QLineEdit()
+        vault_row = QHBoxLayout()
+        vault_row.addWidget(self.vault_edit, 1)
+        vault_browse = QPushButton("选择…")
+        vault_browse.clicked.connect(lambda: _pick_directory(self, self.vault_edit))
+        vault_row.addWidget(vault_browse)
+        form.addRow("vault", vault_row)
+
+        self.workspace_edit = QLineEdit()
+        workspace_row = QHBoxLayout()
+        workspace_row.addWidget(self.workspace_edit, 1)
+        workspace_browse = QPushButton("选择…")
+        workspace_browse.clicked.connect(lambda: _pick_directory(self, self.workspace_edit))
+        workspace_row.addWidget(workspace_browse)
+        form.addRow("workspace", workspace_row)
+
+        self.save_roots_button = QPushButton("保存路径到配置")
+        self.save_roots_button.clicked.connect(self.save_roots)
+        form.addRow("", self.save_roots_button)
+        self.roots_status = QLabel()
+        self.roots_status.setWordWrap(True)
+        form.addRow("", self.roots_status)
+        self.layout().insertWidget(1, panel)
+
+    def reload(self) -> None:
+        super().reload()
+        settings = self._facade.storage_settings()
+        self.vault_edit.setText(settings["vault_root"])
+        self.workspace_edit.setText(settings["workspace_root"])
+        self.roots_status.setText(
+            "已配置" if settings["configured"]
+            else "尚未配置：请选择 vault/workspace 并保存，整理页才允许执行移动。")
+
+    def save_roots(self) -> None:
+        try:
+            settings = self._facade.save_storage_roots(
+                self.vault_edit.text().strip(), self.workspace_edit.text().strip())
+        except (OSError, ValueError) as exc:
+            self.roots_status.setText(f"保存失败：\n{exc}")
+            _warn(self, f"保存失败：\n{exc}")
+            return
+        self.roots_status.setText(f"已保存：vault={settings['vault_root']}\n"
+                                  f"workspace={settings['workspace_root']}")
+        super().reload()
+
+
+def build_config_page(facade) -> ConfigPage:
+    return ConfigPage(facade)
 
 
 # --- 页面工厂（MainWindow 用） ---

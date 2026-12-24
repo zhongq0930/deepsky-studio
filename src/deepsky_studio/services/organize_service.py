@@ -24,6 +24,7 @@ class OrganizeReport:
     conflicts: int = 0
     errors: list[tuple[Path, str]] = field(default_factory=list)
     journal: Path | None = None
+    moved_files: list[dict] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -114,6 +115,8 @@ class OrganizeService:
                 continue
             append_jsonl(report.journal, action.as_dict())
             report.moved += 1
+            report.moved_files.append({"source": str(action.source),
+                                       "destination": str(action.destination)})
         return report
 
     def undo(self, journal: str | Path) -> UndoReport:
