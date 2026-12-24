@@ -33,8 +33,18 @@ def seed_device(container: Container, profile_yaml, site_id: int) -> str:
     return device.id
 
 
-def seed_catalogs(container: Container, catalog_ids: list[str]) -> dict[str, int]:
-    # 不指定时自动发现 resources/catalogs 下全部 CSV（多个常规星表默认并入候选池）
+def ensure_device(container: Container, device: str,
+                  profile_yaml=None) -> int:
+    """确保设备画像已播种（导入/入库需要 session 的设备外键）。返回 site_id。"""
+    if container.device_repo.get(device) is not None:
+        return 1
+    site_id = seed_site(container, SiteSpec(), site_id=1)
+    profile = profile_yaml or (container.resources_dir / "profiles" / f"{device}.yaml")
+    seed_device(container, profile, site_id)
+    return site_id
+
+
+def seed_catalogs(container: Container, catalog_ids: list[str]) -> dict[str, int]:    # 不指定时自动发现 resources/catalogs 下全部 CSV（多个常规星表默认并入候选池）
     if not catalog_ids:
         cat_dir = container.resources_dir / "catalogs"
         catalog_ids = sorted(p.stem for p in cat_dir.glob("*.csv"))

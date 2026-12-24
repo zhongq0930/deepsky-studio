@@ -36,6 +36,7 @@ class ImportResult:
     rejected_frames: int = 0
     created_sessions: int = 0
     reused_sessions: int = 0
+    matched_slots: int = 0
     session_ids: list[int] = field(default_factory=list)
     target_ids: list[int] = field(default_factory=list)
     unreviewed: bool = False
@@ -183,7 +184,8 @@ class ImportService:
             row = self._sessions.get(session_id)
             if row and row["target_id"] is not None:
                 touched_targets.add(int(row["target_id"]))
-                self._match_plan_slot(row, effective_h)
+                if self._match_plan_slot(row, effective_h):
+                    result.matched_slots += 1
 
         for target_id in sorted(touched_targets):
             self._refresh_target(target_id)
@@ -210,23 +212,24 @@ class ImportService:
             self._refresh_target(int(row["target_id"]))
         return effective_h
 
-    def _match_plan_slot(self, session_row, effective_h: float) -> None:
+    def _match_plan_slot(self, session_row, effective_h: float) -> bool:
         """导入自动匹配计划槽：同机身×夜×目标×滤镜的活跃 PLANNED 槽。"""
         if self._plans is None:
-            return
+            return False
         night = session_row["night_date"]
         device = session_row["device_profile_id"]
         if not night or not device or session_row["target_id"] is None:
-            return
+            return False
         slot = self._plans.find_planned_slot(
             device, night, int(session_row["target_id"]), session_row["filter"])
         if slot is None:
-            return
+            return False
         self._sessions.set_plan_slot(int(session_row["id"]), int(slot["id"]))
         planned = float(slot["planned_exposure_min"] or 0.0)
         minutes = float(effective_h) * 60.0
         status = "DONE" if planned > 0 and minutes >= planned * 0.95 else "PARTIAL"
         self._plans.set_slot_status(int(slot["id"]), status)
+        return True
 
     # --- 内部 ---
     def _scan(self, root: Path, recursive: bool) -> list[Path]:

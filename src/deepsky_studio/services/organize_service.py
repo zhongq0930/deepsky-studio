@@ -67,6 +67,20 @@ class OrganizeService:
     def scan_count(self, source: str | Path, recursive: bool = True) -> int:
         return len(self._scanner.scan_tree(source, recursive=recursive))
 
+    def preview(self, source: str | Path, recursive: bool = True) -> dict:
+        """GUI 预览：一次扫描，同时给出落位计划与 目标×夜×机身 汇总。"""
+        frames = self._scanner.scan_tree(source, recursive=recursive)
+        plan = build_plan(frames, self._roots.vault_root, source_root=source)
+        buckets: dict[tuple[str, str, str], int] = {}
+        for frame in frames:
+            key = (frame.target or "UNKNOWN", frame.night or "UNKNOWN_NIGHT",
+                   frame.device or "unknown-device")
+            buckets[key] = buckets.get(key, 0) + 1
+        rows = [{"target": t, "night": n, "device": d, "frames": c}
+                for (t, n, d), c in sorted(buckets.items())]
+        return {"plan": plan, "counts": plan.counts(), "groups": rows,
+                "source": str(Path(source))}
+
     def index(self, source: str | Path, device: str, site_id: int | None = None,
               timezone: str | None = None, recursive: bool = True) -> IndexReport:
         """只入库、不动文件（--in-place / --index-only）。"""

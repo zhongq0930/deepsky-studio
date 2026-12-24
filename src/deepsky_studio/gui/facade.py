@@ -1,11 +1,16 @@
-"""GUI 门面（第五期）：把容器里的服务收敛成页面直接可用的只读视图。
+"""GUI 门面：把容器里的服务收敛成页面直接可用的读写视图（第八期）。
 
 刻意不 import PySide6：门面可以脱离 Qt 单独测试，GUI 只是它的消费者。
+GUI 只做展示与确认，所有业务判断都在 services：
+- 整理：OrganizeService（预览/执行/撤销）+ ImportService（入库/索引）
+- 筛片：ScreeningService（导出输入/回填结果）+ CullService（判废/删除）
+- 计划：PlanningService / PlanExportService
+- 补拍：ReshootService
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 
@@ -24,6 +29,10 @@ class SetupSpec:
 class GuiFacade:
     def __init__(self, container):
         self._container = container
+        container.roots.ensure()
+        self._plan_preview: list[dict] | None = None
+        self._plan_device: str | None = None
+        self._last_journal: Path | None = None
 
     # --- 首启向导 ---
     def needs_setup(self) -> bool:
@@ -34,10 +43,118 @@ class GuiFacade:
 
         return seed_defaults(self._container, spec)
 
-    # --- 五个页面 ---
-    def plan_rows(self, device_id: str = "seestar-s50") -> list[dict]:
+    @property
+    def roots(self):
+        return self._container.roots
+
+    def device_ids(self) -> list[str]:
+        return [device.id for device in self._container.device_repo.list()]
+
+    # --- 素材整理（写） ---
+    def organize_preview(self, source: str, device: str | None = None) -> dict:
+        service = self._organize_service(device)
+        preview = service.preview(source)
+        plan = preview["plan"]
+        moves = [{"source": str(a.source), "destination": str(a.destination)}
+                 for a in plan.actions[:200]]
+        return {
+            "source": preview["source"],
+            "vault_root": str(self.roots.vault_root),
+            "counts": preview["counts"],
+            "groups": preview["groups"],
+            "moves": moves,
+            "conflicts": [{"source": str(a.source), "reason": reason}
+                          for a, reason in plan.conflicts],
+        }
+
+    def organize_apply(self, source: str, device: str, index: bool = True) -> dict:
+        device = device or (self.device_ids()[0] if self.device_ids() else "seestar-s50")
+        service = self._organize_service(device)
+        plan = service.plan(source)
+        report = service.apply(plan)
+        self._last_journal = report.journal
+        payload = {
+            "moved": report.moved,
+            "skipped": report.skipped,
+            "conflicts": report.conflicts,
+            "journal": str(report.journal) if report.journal else None,
+            "errors": [f"{path}: {error}" for path, error in report.errors],
+            "index": None,
+        }
+        if index and report.ok:
+            payload["index"] = self.index_material(str(self.roots.targets), device)
+        return payload
+
+    def organize_undo(self, journal: str | None = None) -> dict:
+        path = journal or (str(self._last_journal) if self._last_journal else None)
+        if not path:
+            path = self.organize_last_journal()
+        if not path:
+            raise FileNotFoundError("没有可回滚的整理日志")
+        report = self._organize_service(None).undo(path)
+        return {"journal": str(path), "restored": report.restored,
+                "missing": report.missing, "conflicts": report.conflicts,
+                "errors": [f"{src}: {err}" for src, err in report.errors]}
+
+    def organize_last_journal(self) -> str | None:
+        logs = sorted(self.roots.logs.glob("organize-*.jsonl"))
+        return str(logs[-1]) if logs else None
+
+    def index_material(self, source: str, device: str,
+                       verdict_path: str | None = None) -> dict:
+        from ..app.bootstrap import ensure_device
+
+        device = device or (self.device_ids()[0] if self.device_ids() else "seestar-s50")
+        ensure_device(self._container, device,
+                      Path(self._container.resources_dir) / "profiles" / f"{device}.yaml")
+        result = self._container.import_service.import_tree(
+            source, device_id=device, site_id=1, verdict_path=verdict_path)
+        return {
+            "scanned": result.scanned_frames,
+            "new": result.new_frames,
+            "duplicate": result.duplicate_frames,
+            "accepted": result.accepted_frames,
+            "rejected": result.rejected_frames,
+            "sessions": result.session_ids,
+            "targets": result.target_ids,
+            "matched_slots": result.matched_slots,
+            "note": result.note,
+        }
+
+    # --- 筛片（写） ---
+    def screen_paths(self) -> dict:
+        return {
+            "dir": str(self.roots.screen),
+            "input": str(self.roots.screen / "screen_input.csv"),
+            "result": str(self.roots.screen / "screen_result.csv"),
+        }
+
+    def screen_export(self, source: str | None = None,
+                      destination: str | None = None) -> dict:
+        service = self._screen_service()
+        exported = service.export_input(source or None, destination or None)
+        return exported.as_dict()
+
+    def screen_backfill(self, report_path: str, delete_rejected: bool = False,
+                        confirm: bool = False, dry_run: bool = False) -> dict:
+        service = self._screen_service()
+        return service.backfill(report_path, delete_rejected=delete_rejected,
+                                yes=confirm, dry_run=dry_run)
+
+    def screen_pi_subframe(self) -> dict:
+        """可选：一条命令批量筛片（需先做 group，走高级入口）。"""
+        from ..adapters.pi import load_subframe_params
+        from ..services.pi_subframe_service import PiSubframeService
+
+        params_path = Path(self._container.resources_dir) / "pi" / "subframe_defaults.yaml"
+        params = load_subframe_params(params_path)
+        service = PiSubframeService(self.roots, params, params_path=params_path)
+        return service.run(all_groups=True, execute=True, background=True).as_dict()
+
+    # --- 计划（写） ---
+    def _night_rows(self, nights) -> list[dict]:
         rows: list[dict] = []
-        for night in self._container.plan_repo.load_active(device_id):
+        for night in nights:
             for slot in night.slots:
                 target = self._container.target_repo.get(slot.target_id)
                 rows.append({
@@ -53,6 +170,51 @@ class GuiFacade:
                 })
         return rows
 
+    def generate_plan(self, device: str, week_start: str, nights: int = 7,
+                      catalog_ids: list[str] | None = None,
+                      persist: bool = False) -> dict:
+        from ..domain.planning import PlanConstraints
+
+        start = (week_start if isinstance(week_start, date)
+                 else datetime.strptime(str(week_start), "%Y-%m-%d").date())
+        week = self._container.planning_service.generate_week(
+            device_id=device, catalog_ids=catalog_ids or None,
+            week_start=start, constraints=PlanConstraints(),
+            nights=max(1, int(nights)), persist=persist,
+        )
+        rows = self._night_rows(week)
+        self._plan_device = device
+        self._plan_preview = None if persist else rows
+        return {"rows": rows, "nights": len(week), "slots": len(rows),
+                "mode": "已写入数据库" if persist else "DRY-RUN（未写库）"}
+
+    def export_plan(self, device: str, out_dir: str,
+                    formats: tuple[str, ...] = ("csv", "json", "png")) -> dict:
+        return self._container.plan_export_service.export(device, out_dir, formats)
+
+    def plan_rows(self, device_id: str | None = None) -> list[dict]:
+        if self._plan_preview is not None:
+            return self._plan_preview
+        device = (device_id or self._plan_device or
+                  (self.device_ids()[0] if self.device_ids() else "seestar-s50"))
+        return self._night_rows(self._container.plan_repo.load_active(device))
+
+    # --- 统计 / 补拍（写） ---
+    def channel_summary(self) -> dict:
+        rows = self.channel_rows()
+        return {
+            "channels": len(rows),
+            "ideal_h": round(sum(float(r["ideal_h"] or 0.0) for r in rows), 2),
+            "accumulated_h": round(sum(float(r["accumulated_h"] or 0.0) for r in rows), 2),
+            "gap_h": round(sum(float(r["gap_min"] or 0.0) for r in rows) / 60.0, 2),
+        }
+
+    def reshoot_apply(self) -> dict:
+        rows = self.reshoot_rows()
+        changed = self._container.reshoot_service.apply(rows)
+        return {"rows": len(rows), "changed": changed}
+
+    # --- 只读页面 ---
     def channel_rows(self) -> list[dict]:
         return [{
             "target": row.get("designation") or str(row["target_id"]),
@@ -79,14 +241,15 @@ class GuiFacade:
             })
         return rows
 
-    def reshoot_rows(self) -> list[dict]:
+    def reshoot_rows(self, min_gap_min: float = 30.0) -> list[dict]:
         return [{
+            "target_id": row["target_id"],
             "target": row["designation"],
             "channel": row["channel"],
             "deficit_h": row["deficit_h"],
             "gap_min": row["gap_minutes"],
             "last_shot": row["last_shot_date"] or "-",
-        } for row in self._container.reshoot_service.suggest()]
+        } for row in self._container.reshoot_service.suggest(min_gap_min=min_gap_min)]
 
     def config_rows(self) -> list[dict]:
         rows: list[dict] = []
@@ -112,6 +275,10 @@ class GuiFacade:
             "kind": "数据根", "name": "library.db",
             "detail": str(self._container.db.path), "site": "-",
         })
+        rows.append({"kind": "vault", "name": "vault_root",
+                     "detail": str(self.roots.vault_root), "site": "-"})
+        rows.append({"kind": "workspace", "name": "workspace_root",
+                     "detail": str(self.roots.workspace_root), "site": "-"})
         return rows
 
     def data_root(self) -> Path:
@@ -120,6 +287,73 @@ class GuiFacade:
     def catalog_ids(self) -> list[str]:
         directory = Path(self._container.resources_dir) / "catalogs"
         return sorted(p.stem for p in directory.glob("*.csv"))
+
+    # --- 高级入口（可选，不影响主链路） ---
+    def advanced_group_preview(self) -> dict:
+        from ..services.group_service import GroupService
+
+        index = self._container.frame_repo.status_index()
+
+        def lookup(path):
+            p = Path(path)
+            for key in (str(p).replace("\\", "/").lower(), p.name.lower()):
+                hit = index.get(key)
+                if hit is not None:
+                    return hit
+            return (None, None)
+
+        report = GroupService(self._scanner(), self.roots).run(
+            self.roots.targets, dry_run=True, status_lookup=lookup)
+        payload = report.counts()
+        payload["conflicts"] = len(report.conflicts)
+        return payload
+
+    def advanced_pi_preview(self) -> dict:
+        from ..adapters.pi import load_params
+        from ..services.pi_service import PiService
+
+        params_path = Path(self._container.resources_dir) / "pi" / "wbpp_defaults.yaml"
+        service = PiService(self.roots, load_params(params_path))
+        ledgers = service.prepare()
+        return {
+            "devices": {
+                device: {
+                    "groups": len(ledger.entries),
+                    "pending": sum(1 for e in ledger.entries if e.status == "PENDING"),
+                } for device, ledger in ledgers.items()
+            },
+            "ledger_root": str(self.roots.pi),
+        }
+
+    def advanced_hint(self) -> str:
+        return ("group / pi / mosaic 是可选高级入口，主链路不需要先分组。\n"
+                "需要硬链接交付包或 WBPP 批次时，可用 CLI：\n"
+                "  deepsky group --by-night\n"
+                "  deepsky pi --run\n"
+                "  deepsky mosaic check --dir <马赛克目录>")
+
+    # --- 内部装配 ---
+    def _scanner(self, device: str | None = None):
+        from ..adapters.imaging import FilterAliasNormalizer, HeaderScanner
+
+        alias = Path(self._container.resources_dir) / "rules" / "filter_alias.yaml"
+        normalizer = FilterAliasNormalizer(alias) if alias.exists() else None
+        return HeaderScanner(device=device or None, filter_normalizer=normalizer)
+
+    def _organize_service(self, device: str | None):
+        from ..services.organize_service import OrganizeService
+
+        return OrganizeService(self._scanner(device), self.roots,
+                               indexer=self._container.import_service)
+
+    def _screen_service(self):
+        from ..services.cull_service import CullService
+        from ..services.screening_service import ScreeningService
+
+        cull = CullService(self.roots, self._container.frame_repo,
+                           rollup=self._container.import_service.rollup_hours)
+        return ScreeningService(self.roots, self._scanner(),
+                                frame_repo=self._container.frame_repo, cull=cull)
 
     def close(self) -> None:
         self._container.db.close()

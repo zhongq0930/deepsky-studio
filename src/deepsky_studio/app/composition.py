@@ -48,6 +48,7 @@ DEFAULT_RESOURCES = default_resources()
 @dataclass
 class Container:
     db: Database
+    roots: "DataRoots"
     resources_dir: Path
     catalog_repo: CatalogRepo
     target_repo: TargetRepo
@@ -137,7 +138,7 @@ def build_container(db_path: str | Path, resources_dir: str | Path | None = None
     artifact_service = ArtifactService(artifact_repo, target_repo)
 
     return Container(
-        db=db, resources_dir=resources,
+        db=db, roots=roots, resources_dir=resources,
         catalog_repo=catalog_repo, target_repo=target_repo, site_repo=site_repo,
         device_repo=device_repo, plan_repo=plan_repo,
         session_repo=session_repo, frame_repo=frame_repo,

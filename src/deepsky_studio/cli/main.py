@@ -428,15 +428,9 @@ def _organize_index(args, roots, scanner, source: Path) -> int:
 
 def _ensure_device(container, device: str, profile_path: str | None = None) -> int:
     """确保设备画像已播种（index 模式需要 session 的设备外键）。"""
-    if container.device_repo.get(device) is not None:
-        return 1
-    from ..app.bootstrap import SiteSpec, seed_device, seed_site
+    from ..app.bootstrap import ensure_device
 
-    site_id = seed_site(container, SiteSpec(), site_id=1)
-    profile = (Path(profile_path) if profile_path
-               else container.resources_dir / "profiles" / f"{device}.yaml")
-    seed_device(container, profile, site_id)
-    return site_id
+    return ensure_device(container, device, profile_path)
 
 
 def _frame_status_lookup(roots):
@@ -448,17 +442,7 @@ def _frame_status_lookup(roots):
 
     db = Database(roots.library_db)
     db.migrate()
-    index: dict[str, tuple[str, str | None]] = {}
-    for row in FrameRepo(db).all_frames():
-        status = str(row.get("storage_state") or "VAULT")
-        value = ("DELETED", None) if status == "DELETED" else (
-            row["qc_status"], row.get("reject_reason"))
-        for key in ("vault_path", "workspace_path", "file_path"):
-            raw = row.get(key)
-            if not raw:
-                continue
-            index.setdefault(str(raw).replace("\\", "/").lower(), value)
-            index.setdefault(Path(raw).name.lower(), value)
+    index = FrameRepo(db).status_index()
 
     def lookup(path):
         p = Path(path)

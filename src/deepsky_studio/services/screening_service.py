@@ -1,0 +1,124 @@
+"""筛片工作流（第八期）：导出筛片输入清单 + 回填外部结果。
+
+主链路：GUI 整理到 vault → 导出 `screen_input.csv` → 外部 PI/AstroStack 筛片 →
+回填结果 CSV（只标 EXTERNAL_REJECTED，通过帧保持原状）→ 进度/缺口自动更新。
+
+业务判断都在本服务与 CullService 内，GUI 只展示。
+"""
+from __future__ import annotations
+
+import csv
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..adapters.files import write_text
+from ..adapters.verdict import VerdictManifest
+
+_COLUMNS = ("file", "target", "night", "device", "filter", "exposure_s",
+            "gain", "binning", "size_bytes")
+
+
+@dataclass
+class ScreenExport:
+    source: str
+    path: str
+    rows: int
+    skipped_deleted: int = 0
+
+    def as_dict(self) -> dict:
+        return {"source": self.source, "path": self.path, "rows": self.rows,
+                "skipped_deleted": self.skipped_deleted}
+
+
+class ScreeningService:
+    def __init__(self, roots, scanner, frame_repo=None, cull=None):
+        self._roots = roots
+        self._scanner = scanner
+        self._frames = frame_repo
+        self._cull = cull
+
+    def export_input(self, source: str | Path | None = None,
+                     destination: str | Path | None = None,
+                     recursive: bool = True) -> ScreenExport:
+        scan_root = Path(source) if source else self._roots.targets
+        if not scan_root.exists():
+            raise FileNotFoundError(f"素材目录不存在：{scan_root}")
+        frames = self._scanner.scan_tree(scan_root, recursive=recursive)
+        deleted = self._deleted_keys()
+        rows: list[dict] = []
+        skipped = 0
+        for frame in frames:
+            if deleted and _is_deleted(frame.path, deleted):
+                skipped += 1
+                continue
+            rows.append({
+                "file": str(frame.path),
+                "target": frame.target or "UNKNOWN",
+                "night": frame.night or "UNKNOWN_NIGHT",
+                "device": frame.device or "unknown-device",
+                "filter": frame.filter or "UNKNOWN",
+                "exposure_s": frame.exposure_s,
+                "gain": "" if frame.gain is None else frame.gain,
+                "binning": "" if frame.binning is None else frame.binning,
+                "size_bytes": frame.size_bytes,
+            })
+        target = Path(destination) if destination else self._roots.screen / "screen_input.csv"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_text(target, _csv_text(rows))
+        return ScreenExport(source=str(scan_root), path=str(target), rows=len(rows),
+                            skipped_deleted=skipped)
+
+    def archive_result(self, report_path: str | Path,
+                       destination: str | Path | None = None) -> Path:
+        """把用户选择的结果 CSV 落到整理目录，便于回溯。"""
+        source = Path(report_path)
+        if not source.is_file():
+            raise FileNotFoundError(f"筛片结果不存在：{source}")
+        target = Path(destination) if destination else self._roots.screen / "screen_result.csv"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        VerdictManifest.load(source)
+        shutil.copy2(source, target)
+        return target
+
+    def backfill(self, report_path: str | Path, delete_rejected: bool = False,
+                 yes: bool = False, dry_run: bool = False) -> dict:
+        if self._cull is None:
+            raise RuntimeError("未装配 cull 服务，无法回填筛片结果")
+        archived = self.archive_result(report_path)
+        report = self._cull.run(report_path, delete_rejected=delete_rejected,
+                                yes=yes, dry_run=dry_run, mark_accepted=False)
+        payload = report.as_dict()
+        payload["archived_result"] = str(archived)
+        return payload
+
+    # --- 内部 ---
+    def _deleted_keys(self) -> set[str]:
+        if self._frames is None:
+            return set()
+        keys: set[str] = set()
+        for row in self._frames.all_frames():
+            if str(row.get("storage_state") or "") != "DELETED":
+                continue
+            for key in ("vault_path", "workspace_path", "file_path"):
+                value = row.get(key)
+                if value:
+                    keys.add(str(value).replace("\\", "/").lower())
+                    keys.add(Path(value).name.lower())
+        return keys
+
+
+def _is_deleted(path: Path, keys: set[str]) -> bool:
+    return (str(path).replace("\\", "/").lower() in keys
+            or path.name.lower() in keys)
+
+
+def _csv_text(rows: list[dict]) -> str:
+    import io
+
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=_COLUMNS, extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow(row)
+    return "\ufeff" + buffer.getvalue()

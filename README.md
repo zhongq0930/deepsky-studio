@@ -3,7 +3,7 @@
 深空摄影素材管理与巡星计划一体化工具（Python 3.11+，SQLite，本地离线优先）。
 
 - CLI：`deepsky`（素材落位 / 分组 / WBPP 批次 / 马赛克 / 计划 / 导入 / 补拍 / 成品验收）
-- GUI：`deepsky-gui`（PySide6 五页：计划、进度通道、素材库、补拍清单、配置）
+- GUI：`deepsky-gui`（PySide6 八页：素材整理、筛片、计划、进度通道、素材库、补拍清单、高级、配置）
 
 ## 快速开始
 
@@ -21,6 +21,22 @@ deepsky archive --yes                      # workspace 副本与 master 归档�
 deepsky pi --run                           # WBPP 批次
 deepsky mosaic check --dir ./mosaic        # 马赛克三断言
 ```
+
+## GUI 主链路（推荐）
+
+```bash
+deepsky-gui --data-root ./data
+```
+
+1. **素材整理**：选源目录 → 预览（目标/夜/机身/将移动数量）→ 确认执行（只在 vault 内落位）
+   → 自动入库/索引（匹配计划槽）；误操作可「撤销上次整理」。
+2. **筛片**：导出 `vault/targets/screen/screen_input.csv`（路径/目标/夜/机身/滤镜/曝光）
+   → 用 PI SubframeSelector 或 AstroStack 筛片 → 回填结果 CSV（只标判废，通过帧照常计进度）
+   → 可选删除判废帧（默认预演 + 二次确认）。结果会归档到同目录 `screen_result.csv`。
+3. **计划**：dry-run 预览 / 应用到计划 / 导出 CSV、JSON、PNG。
+4. **进度通道 / 补拍清单**：回填后自动更新缺口；补拍清单可一键标记「需补拍」。
+
+`group` / `pi` / `mosaic` 是可选高级入口（GUI「高级」页只做预览），主链路不需要先分组。
 
 ## 数据根：vault（云同步）+ workspace（本地临时）
 

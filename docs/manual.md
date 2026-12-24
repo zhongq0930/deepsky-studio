@@ -113,8 +113,36 @@ deepsky-gui --data-root ./data
 # 或 python -m deepsky_studio.gui
 ```
 
-五个标签页：计划、进度通道、素材库、补拍清单、配置；首次运行弹向导（站点、设备、星表）。
-无显示环境可用 `QT_QPA_PLATFORM=offscreen` 做冒烟。
+八个标签页：素材整理、筛片、计划、进度通道、素材库、补拍清单、高级、配置；
+首次运行弹向导（站点、设备、星表）。无显示环境可用 `QT_QPA_PLATFORM=offscreen` 做冒烟。
+
+### 主链路：整理 → 外部筛片 → 回填 → 进度
+
+1. **素材整理**
+   - 选源目录与机身，点「预览」：显示目标、夜、机身、将移动帧数与冲突；
+   - 「确认执行」把素材移动到 `vault/targets/<目标>/sessions/<夜>_<机身>/`；
+     勾选「整理后自动入库/索引」会同时写库并匹配计划槽；
+   - 「仅入库/索引」不移动文件，只索引已有素材；
+   - 「撤销上次整理」按 `logs/organize-*.jsonl` 把文件搬回原目录。
+
+2. **筛片**
+   - 「导出筛片清单」写 `vault/targets/screen/screen_input.csv`，列为
+     路径/目标/夜/机身/滤镜/曝光（已删除帧自动跳过）；
+   - 在 PixInsight SubframeSelector 或 AstroStack 里筛片，得到结果 CSV；
+   - 选择结果 CSV（工具下拉只用于提示），点「回填结果 CSV」：
+     只把判废帧标 `EXTERNAL_REJECTED`，通过帧保持 `ACCEPTED`，进度/缺口立即更新；
+     结果归档为 `screen/screen_result.csv`；
+   - 勾选「回填时删除判废帧」会先预演数量，再弹二次确认；确认后才删文件并标 `DELETED`。
+   - 已分组的用户可用「一键批量筛片」调用 `pi-subframe --all`（可选，非主链路）。
+
+3. **计划 / 进度 / 补拍**
+   - 计划页：预览（dry-run）、应用到计划、导出 CSV/JSON/PNG；
+   - 进度通道页显示累计有效积分与缺口汇总；
+   - 补拍清单页按最小缺口过滤，可一键标记「需补拍」。
+
+4. **高级（可选）**
+   - 分组与 WBPP 账本预览；马赛克仍用 CLI `deepsky mosaic check`。
+   - 主链路不需要 group/pi，也不要求先生成硬链接交付包。
 
 ## 十、打包（Windows）
 

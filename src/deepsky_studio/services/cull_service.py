@@ -62,6 +62,7 @@ class CullService:
 
     def run(self, report_path: str | Path, delete_rejected: bool = False,
             yes: bool = False, dry_run: bool = False,
+            mark_accepted: bool = True,
             now: datetime | None = None) -> CullReport:
         manifest = VerdictManifest.load(report_path)
         preview = dry_run
@@ -80,7 +81,8 @@ class CullService:
                 report.accepted += 1
             else:
                 report.rejected += 1
-            if not preview:
+            # GUI 回填只标判废（mark_accepted=False），通过帧保持导入时的 ACCEPTED。
+            if not preview and (mark_accepted or not verdict.accepted):
                 self._frames.set_verdict(int(row["id"]), status, verdict.reason)
                 touched_sessions.add(int(row["session_id"]))
 

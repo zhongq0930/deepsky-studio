@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 
 from ...domain.model import DeviceProfile, PlanNight, PlanSlot, Site, Target
 
@@ -696,6 +697,21 @@ class FrameRepo:
             "SELECT * FROM frame WHERE role=? ORDER BY id", (role,)
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def status_index(self) -> dict[str, tuple[str, str | None]]:
+        """路径/文件名 → (筛片状态, 原因)，供 group 只收通过或未筛帧。"""
+        index: dict[str, tuple[str, str | None]] = {}
+        for row in self.all_frames():
+            state = str(row.get("storage_state") or "VAULT")
+            value = ("DELETED", None) if state == "DELETED" else (
+                row["qc_status"], row.get("reject_reason"))
+            for key in ("vault_path", "workspace_path", "file_path"):
+                raw = row.get(key)
+                if not raw:
+                    continue
+                index.setdefault(str(raw).replace("\\", "/").lower(), value)
+                index.setdefault(Path(raw).name.lower(), value)
+        return index
 
     def set_storage(self, frame_id: int, vault_path: str | None,
                     workspace_path: str | None, storage_state: str) -> None:

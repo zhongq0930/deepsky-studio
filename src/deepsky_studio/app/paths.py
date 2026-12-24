@@ -122,6 +122,11 @@ class DataRoots:
         return self.vault_root / "stacks"
 
     @property
+    def screen(self) -> Path:
+        """筛片输入/结果 CSV（放在整理目录旁，方便用户直接看到）。"""
+        return self.targets / "screen"
+
+    @property
     def finals(self) -> Path:
         return self.vault_root / "finals"
 
@@ -162,6 +167,7 @@ class DataRoots:
             self.root, self.plans, self.profiles, self.rules, self.logs,
             self.inbox, self.quarantine, self.library_db.parent,
             self.vault_root, self.targets, self.vault_stacks, self.finals,
+            self.screen,
             self.workspace_root, self.deliver, self.deliver / "plans",
             self.deliver / "reports",
             self.grouped, self.pi, self.mosaic, self.stacks,
