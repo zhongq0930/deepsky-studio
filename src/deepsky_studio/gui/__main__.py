@@ -1,8 +1,13 @@
 """GUI 入口：python -m deepsky_studio.gui [--data-root DIR] [--vault-root DIR]
-[--workspace-root DIR] [--resources DIR]。"""
+[--workspace-root DIR] [--resources DIR]。
+
+未给 --data-root 时可用环境变量 `DEEPSKY_GUI_CONFIG` 指定 GUI 的配置/数据根，
+便于隔离首启向导与多套配置（测试与临时试跑都用它）。
+"""
 from __future__ import annotations
 
 import argparse
+import os
 
 
 def main(argv=None) -> int:
@@ -17,7 +22,8 @@ def main(argv=None) -> int:
     from ..app.paths import DataRoots
     from .app import run_gui
 
-    roots = DataRoots.resolve(args.data_root, vault_root=args.vault_root,
+    data_root = args.data_root or os.environ.get("DEEPSKY_GUI_CONFIG") or None
+    roots = DataRoots.resolve(data_root, vault_root=args.vault_root,
                               workspace_root=args.workspace_root)
     roots.ensure()
     container = build_container(roots.library_db, resources_dir=args.resources,

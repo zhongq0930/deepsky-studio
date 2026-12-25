@@ -91,7 +91,7 @@ PI 筛片参数全部在 `resources/pi/subframe_defaults.yaml`，PJSR API 与 PI
 - [使用手册](docs/manual.md)
 - [离线星历说明](resources/ephemeris/README.md)
 
-当前版本 **0.5.0**。
+当前版本 **0.5.1**。
 
 ## 开发
 

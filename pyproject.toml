@@ -1,6 +1,6 @@
 [project]
 name = "deepsky-studio"
-version = "0.5.0"
+version = "0.5.1"
 description = "DeepSky Studio — 深空摄影素材管理与巡星计划一体化工具"
 requires-python = ">=3.11"
 license = { text = "MIT" }
