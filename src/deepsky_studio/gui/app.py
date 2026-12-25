@@ -202,6 +202,6 @@ def run_gui(container, argv=None) -> int:
     app = QApplication.instance() or QApplication(argv or [])
     facade = GuiFacade(container)
     window = MainWindow(facade)
-    window.setAttribute(window.WA_DeleteOnClose, True)
+    window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
     window.show()
     return int(app.exec())
