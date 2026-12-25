@@ -1,6 +1,6 @@
 [project]
 name = "deepsky-studio"
-version = "0.6.0"
+version = "0.6.1"
 description = "DeepSky Studio — 深空摄影素材管理与巡星计划一体化工具"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -29,8 +29,8 @@ dev = [
 ]
 
 [project.scripts]
+# 0.6.1：发布物只保留一个命令行入口；GUI 只作为源码遗留，不再安装为脚本。
 deepsky = "deepsky_studio.cli.main:main"
-deepsky-gui = "deepsky_studio.gui.__main__:main"
 
 [build-system]
 requires = ["hatchling"]

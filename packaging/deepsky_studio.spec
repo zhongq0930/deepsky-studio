@@ -4,7 +4,10 @@
 在仓库根目录执行：
     pyinstaller --noconfirm --clean packaging/deepsky_studio.spec
 
-产物：dist/deepsky-studio/deepsky.exe（同目录内含 resources/，可整目录拷走离线使用）。
+产物：dist/deepsky-studio/deepsky.exe（同目录内含 resources/、site/，可整目录拷走离线使用）。
+
+0.6.1：只打一个入口 `deepsky`。GUI 只保留在源码（`src/deepsky_studio/gui/`），
+不进发布物：不打包 GUI 入口，也不把 PySide6 拉进依赖图。
 
 0.5.2：只允许 64 位 Python 打包。32 位进程地址空间仅 ~2GB，4K 帧批量入库
 （单帧 15.8MiB）会直接 MemoryError，因此在 spec 阶段就拦下。
@@ -28,7 +31,6 @@ datas = [
 
 hiddenimports = [
     "deepsky_studio.cli.main",
-    "deepsky_studio.gui.app",
     "yaml",
     "skyfield",
     "skyfield_data",
@@ -42,7 +44,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "scipy"],
+    excludes=["tkinter", "matplotlib", "scipy", "PySide6", "shiboken6"],
     noarchive=False,
 )
 

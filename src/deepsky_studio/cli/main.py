@@ -35,6 +35,10 @@
   deepsky site export --out DIR       导出 data.json/data.js 并复制静态站点（默认 dist/site）
   deepsky site ingest --screening CSV 回填外部筛片结果后自动重导出站点数据
   站点前端在仓库 site/（纯静态、无 CDN/无构建）；本地 GUI 变为可选入口。
+
+0.6.1（收口）：
+  发布物只有 `deepsky` 一个入口；`deepsky-gui` 脚本已移除，GUI 源码只留在 src/ 里，
+  `deepsky` 任何核心命令都不会 import Qt，也不要求安装 PySide6。
 """
 from __future__ import annotations
 
@@ -1440,9 +1444,21 @@ def _add_site_args(p: argparse.ArgumentParser) -> None:
 
 
 def main(argv=None) -> int:
+    """命令行入口。
+
+    0.6.1：不带参数只打印帮助并返回 0；不 import/启动 Qt，也不需要 PySide6。
+    """
     parser = build_parser()
-    args = parser.parse_args(argv)
-    return args.func(args)
+    args_list = list(sys.argv[1:]) if argv is None else list(argv)
+    if not args_list:
+        parser.print_help()
+        return 0
+    args = parser.parse_args(args_list)
+    handler = getattr(args, "func", None)
+    if handler is None:
+        parser.print_help()
+        return 0
+    return handler(args)
 
 
 if __name__ == "__main__":

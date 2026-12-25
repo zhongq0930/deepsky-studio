@@ -1,4 +1,4 @@
-# 静态站点（0.6.0）
+# 静态站点（0.6.0 起；0.6.1 起发布物只有 deepsky 命令）
 
 Python 端只做**本地整理、导出与数据计算**；管理界面是一个纯静态前端（`site/`），
 可以部署到 Trae 的静态站点托管，也可以直接双击 `index.html` 本地查看。
@@ -7,7 +7,7 @@ Python 端只做**本地整理、导出与数据计算**；管理界面是一个
 ## 日常流程
 
 ```
-素材整理 / 迁移（GUI 或 CLI）
+素材整理 / 迁移（CLI；源码内遗留 GUI 不再随发布物提供）
         ↓
 外部筛片（PI SubframeSelector / AstroStack）
         ↓
@@ -124,10 +124,11 @@ f0002.fit,判废,云
 - 顶部显示版本与数据更新时间；空数据会显示引导文案；
 - `index.html?demo=1` 用 `demo.js` 的示例数据预览页面样式（示例数据不写进业务数据）。
 
-## 与本地 GUI 的关系
+## 与桌面界面的关系（0.6.1）
 
-本地 PySide6 GUI 仍然可用，但已降级为**可选入口**（后续逐步弃用）：
+发布物只有 `deepsky` 一个命令，`deepsky-gui` 已从 `[project.scripts]` 移除，
+Windows 包也只产出 `deepsky.exe`；`src/deepsky_studio/gui/` 只是源码遗留：
 
-- 站点不是 GUI 的前置条件，GUI 也不是站点的前置条件；
-- 两者读同一份 SQLite/vault，站点只读取导出后的快照；
-- 新功能优先在 CLI + 静态站点上落地，GUI 只保留整理/筛片等本地主链路。
+- 管理界面就是本静态站点，站点不依赖 GUI，GUI 也不是站点的前置条件；
+- 安装 `deepsky`（`pip install -e .[imaging]`）不会装 PySide6，核心命令也不 import Qt；
+- 从源码运行 GUI 需自行安装 `.[gui]`，且不随发布包分发。

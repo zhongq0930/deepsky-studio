@@ -4,9 +4,12 @@
 
 ```bash
 uv venv .venv --python 3.13
-uv pip install -e ".[imaging]"       # CLI + FITS 读取
-uv pip install -e ".[imaging,gui]"   # 另加桌面界面
+uv pip install -e ".[imaging]"       # CLI + FITS 读取（发布物所需的最小依赖）
 ```
+
+`pip install -e .` 或 `.[imaging]` 不安装 PySide6；`deepsky` 的任何核心命令
+（verify/import/organize/cull/plan/site …）都不会 import Qt。
+GUI 源码保留在 `src/deepsky_studio/gui/`，需要自行装 `.[gui]` 且发布物不提供。
 
 数据根默认 `.deepsky-studio`；也可用 `--data-root DIR` 或 `DEEPSKY_DATA_ROOT`。
 
@@ -56,15 +59,15 @@ deepsky path undo --journal data/logs/path-rebase-*.jsonl  # 回滚
 - `path rebase` 只替换根前缀并更新 `frame.file_path/vault_path/workspace_path` 与
   `session.source_dir`，子目录改名只列成「候选」报告，不改名、不猜测。
 
-GUI 的「素材整理」「配置」页都有「检查库路径」和「重新定位根目录…」：
+源码内 GUI 的「素材整理」「配置」页都有「检查库路径」和「重新定位根目录…」：
 后者先预览命中数量，确认后写库，并把主链路 vault 切到新根。
 
-GUI 的「素材整理」「配置」页都有「迁移旧目录…」按钮（先预览再确认）和「撤销迁移」；
+源码内 GUI 的「素材整理」「配置」页都有「迁移旧目录…」按钮（先预览再确认）和「撤销迁移」；
 「配置」页另有「清理 workspace…」，删除前会提示「已删除不可恢复」，并显示进度、可取消。
 
 ## 三、分组（可选高级入口）
 
-`group` 已从主链路与 GUI 主页面移出：整理后的 `targets/<目标>/<机身>/<夜>/<组>/`
+`group` 已从主链路移出（源码内 GUI 主页面同步收敛）：整理后的 `targets/<目标>/<机身>/<夜>/<组>/`
 就是 WBPP 的输入，`manifest.json`/硬链接交付包不再是 WBPP 前置。
 
 ```bash
@@ -147,14 +150,17 @@ deepsky artifact reject --id 1 --reason 星点拖尾 --deficit-min 45
 deepsky artifact list --target 1
 ```
 
-## 九、桌面界面（可选，0.6.0 起逐步弃用）
+## 九、桌面界面（源码遗留，不随发布物提供）
 
-> 0.6.0 起管理界面推荐使用静态站点（见「九·五」）。GUI 仍可用，但不是站点的前置条件，
-> 也不再是唯一入口；两者读同一份 SQLite/vault。
+> 0.6.1 起发布物只有 `deepsky` 一个命令行入口：`[project.scripts]` 不再有
+> `deepsky-gui`，Windows 包也只产出 `deepsky.exe`，因此不会出现“点错 GUI”的情况。
+> 管理界面请使用静态站点（见「九·五」）。
+> 本章保留的描述仅适用于**从源码运行**：需要自行安装 `.[gui]`，并且不是站点或
+> 任何 CLI 功能的前置条件。
 
 ```bash
-deepsky-gui --data-root ./data
-# 或 python -m deepsky_studio.gui
+# 仅源码内可用（发布包不提供）
+python -m deepsky_studio.gui --data-root ./data
 ```
 
 六个标签页：素材整理、筛片、进度、计划、配置、高级；
@@ -212,7 +218,7 @@ deepsky-gui --data-root ./data
 ### 进度与取消（0.4.1）
 
 四个会动文件的操作都有真实进度，service 层统一用
-`ProgressEvent(phase, processed, total, current_path, message)` 回调，CLI 与 GUI 共用同一套服务：
+`ProgressEvent(phase, processed, total, current_path, message)` 回调，CLI（以及源码内遗留 GUI）共用同一套服务：
 
 | 操作 | phase | 总量来源 |
 | --- | --- | --- |
@@ -223,7 +229,7 @@ deepsky-gui --data-root ./data
 
 - **CLI**：`--yes` 执行阶段实时打印单行进度，例如
   `[organize] 12/300 D:\shots\M42_0007.fit 已移动`；`--json` 模式不打印进度。
-- **GUI**：整理、迁移、删除判废帧、清理 workspace 都在后台线程执行，
+- **源码内 GUI**：整理、迁移、删除判废帧、清理 workspace 都在后台线程执行，
   主线程只按信号刷新 UI，不使用 `processEvents()` 假响应；执行期间窗口可拖动。
   进度对话框显示阶段、进度条、当前文件、已处理/总数；总量无法预知时进度条为不定态。
 - **取消是协作式的**：点「取消」后当前文件处理完即停止，不会写坏日志。
@@ -232,7 +238,7 @@ deepsky-gui --data-root ./data
   - 清理 workspace 停止后报告已删除文件数，剩余文件保留。
 - **删除不可恢复**：删除判废帧与清理 workspace 的确认框都明确「已删除不可恢复」，
   删除只保留判废记录（DB 里 `qc_status` 历史仍在）。
-- SQLite 连接不跨线程：GUI 的后台任务在 worker 线程内新建容器（新连接），
+- SQLite 连接不跨线程：源码内 GUI 的后台任务在 worker 线程内新建容器（新连接），
   与 CLI 走同一 service 逻辑，行为一致。
 
 ## 九·五、静态站点（0.6.0，推荐）

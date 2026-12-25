@@ -13,6 +13,31 @@
 | 0.4.1 | 第十一期：真实进度条 | `45d0089` |
 | 0.5.0 | 第十二期：主链路收敛 | `9e5d577`（提交信息已 amend 为 `release: 0.5.0`） |
 
+## 0.6.1 (2026-12-26)
+
+### 修复（入口收口）
+
+- 用户反馈“不是没有 GUI 了吗，怎么启动还是 GUI”：0.6.0 只是把 GUI 标成可选，
+  发布包仍带 GUI 入口。0.6.1 起**只发布一个命令行入口**：
+  - `pyproject.toml` 的 `[project.scripts]` 移除 `deepsky-gui`，只保留 `deepsky`；
+  - PyInstaller spec 不再 hidden-import `deepsky_studio.gui.app`，并显式
+    `excludes=["PySide6","shiboken6"]`；onedir 产物只有一个 `deepsky.exe`；
+  - Windows 构建脚本改为 `pip install -e ".[imaging]"`（不装 GUI），
+    构建后若出现 `deepsky-gui.exe` 直接失败；
+  - `deepsky` 不带参数只打印帮助并返回 0，不 import Qt，也不要求安装 PySide6；
+  - `pip install -e .` / `.[imaging]` 不安装 PySide6，任何核心命令都不触发 Qt。
+- 文档快速开始统一为“命令行 + 静态站点”：README、`docs/manual.md`、`docs/site.md`
+  删除/改写 GUI 入口描述，GUI 仅标为**源码内遗留、不随发布物提供**。
+- `src/deepsky_studio/gui/` 源码与测试保留；`tests/unit/gui/conftest.py` 在未装
+  PySide6 时整目录跳过，核心测试仍可运行。
+
+### 测试
+
+- 新增 7 个测试：`[project.scripts]` 仅有 `deepsky`、核心依赖不含 PySide6、
+  无 `gui` 子命令、无参数输出帮助且退出码 0、spec/构建脚本只产出 `deepsky`、
+  在“屏蔽 PySide6”的子进程里 `deepsky` 与 `deepsky verify` 正常运行、版本号；
+  全量 `pytest`：`251 passed`（未装 PySide6 时 GUI 目录整目录跳过）。
+
 ## 0.6.0 (2026-12-25)
 
 ### 新增（静态站点）

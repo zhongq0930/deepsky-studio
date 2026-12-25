@@ -2,15 +2,15 @@
 
 深空摄影素材管理与巡星计划一体化工具（Python 3.11+，SQLite，本地离线优先）。
 
-- CLI：`deepsky`（素材落位 / 库路径体检 / WBPP 批次 / 马赛克 / 计划 / 导入 / 补拍 / 成品验收）
-- GUI：`deepsky-gui`（PySide6 六页：素材整理、筛片、进度、计划、配置、高级）
+- 唯一入口：`deepsky`（素材落位 / 库路径体检 / WBPP 批次 / 马赛克 / 计划 / 导入 / 补拍 / 成品验收 / 静态站点导出）
+- 管理界面：Trae 部署的纯静态站点（`deepsky site export` 生成，见下文）
+- GUI：`src/deepsky_studio/gui/` 仅作**源码内遗留**，不随发布物提供、不安装为命令
 
 ## 快速开始
 
 ```bash
 uv venv .venv --python 3.13
-uv pip install -e ".[dev,imaging]"        # 开发
-# 或：uv pip install -e ".[imaging,gui]"  # 含桌面 GUI
+uv pip install -e ".[dev,imaging]"        # 开发（含测试与 FITS 读取）
 
 deepsky verify --data-root ./data          # 建库 + 检查随包资源
 deepsky path check                         # 库路径体检（vault 缺失直接失败，不自动新建）
@@ -22,11 +22,14 @@ deepsky cull --report subframe.csv --delete-rejected --yes   # 判废并删除
 deepsky layout migrate --yes               # 旧布局 → 目标/机身/夜/组/
 deepsky pi --run [--output DIR]            # WBPP 批次（可选，默认输出到 vault）
 deepsky mosaic check --dir ./mosaic        # 马赛克三断言
+deepsky site export --out dist/site        # 生成静态站点（管理界面）
 ```
 
-## 静态站点（0.6.0 起，推荐）
+`deepsky` 不带参数只打印帮助；核心命令不 import Qt，也不要求安装 PySide6。
 
-管理界面改为 Trae 部署的纯静态站点；Python 只负责本地整理/导出与数据计算
+## 静态站点（0.6.0 起，唯一管理界面；0.6.1 收口入口）
+
+管理界面是 Trae 部署的纯静态站点；Python 只负责本地整理/导出与数据计算
 （没有后端、登录或服务器依赖）：
 
 ```bash
@@ -40,13 +43,16 @@ deepsky site ingest --screening 结果.csv  # 回填外部筛片后自动重导�
   仅限私有场景，详见 [docs/site.md](docs/site.md)；
 - 部署到 Trae 静态站点时把 `dist/site/` 整个目录作为站点根即可，无构建步骤。
 
-## GUI 主链路（可选，逐步弃用）
+## 桌面界面（源码遗留，不随发布物提供）
 
-> 0.6.0 起 GUI 降级为可选入口：站点不是 GUI 的前置条件，GUI 也不是站点的前置条件；
-> 两者读同一份 SQLite/vault，新功能优先在 CLI + 静态站点落地。
+> 0.6.1 起发布物只有 `deepsky` 一个入口：`deepsky-gui` 脚本已从
+> `[project.scripts]` 移除，Windows 包也只产出 `deepsky.exe`。
+> `src/deepsky_studio/gui/` 仅保留源码与测试，方便后续迁移；它不参与打包，
+> 也不是站点或任何 CLI 功能的前置条件。下面保留的历史说明仅适用于源码运行。
 
 ```bash
-deepsky-gui --data-root ./data
+# 仅源码内可用（需自行安装 gui extra），发布包不提供
+python -m deepsky_studio.gui --data-root ./data
 ```
 
 1. **素材整理**：只选 vault 并「保存 vault 到配置」（源目录每次整理时选择）→ 选源目录 → 预览
@@ -61,12 +67,12 @@ deepsky-gui --data-root ./data
 4. **进度**：回填后自动更新通道进度与缺口，可一键标记「需补拍」。
 5. **配置**：vault 设置、「检查库路径」、「重新定位根目录…」、迁移旧目录、清理 workspace。
 
-`group` / `pi-subframe` 从主链路与 GUI 主页面移出（「高级」页只保留可选 WBPP 批量与账本预览），
+`group` / `pi-subframe` 从主链路移出（源码内 GUI 的高级页只保留可选 WBPP 批量与账本预览），
 `pi` 直接读整理后的组目录，`group` 的 manifest / 交付包不再是 WBPP 前置。
 
 整理 / 迁移 / 删除判废帧 / 清理 workspace 都有真实进度：service 层回调
 `ProgressEvent(phase, processed, total, current_path, message)`，CLI 实时打印单行进度，
-GUI 在后台线程执行并在主线程刷新进度条与当前文件，可随时取消（协作式停止，
+源码内 GUI 在后台线程执行并在主线程刷新进度条与当前文件，可随时取消（协作式停止，
 整理/迁移的 JSONL 日志仍可撤销，删除会报告已删除数量）。
 
 ## 数据根：源目录 + vault（0.5.0 起）
@@ -90,9 +96,9 @@ GUI 在后台线程执行并在主线程刷新进度条与当前文件，可随�
 旧布局迁移：`deepsky layout migrate`（默认 dry-run，`--yes` 执行，
 `--undo logs/layout-*.jsonl` 回滚），把 `sessions/<夜>_<机身>/` 与 0.4.0
 `<目标>/<机身>/<夜>/` 里的帧按 FITS 头迁到 `<夜>/<组>/`；非 FITS 文件保持原地并报告。
-GUI 的素材整理/配置页也有「迁移旧目录…」入口。
+源码内 GUI 的素材整理/配置页也有「迁移旧目录…」入口（发布物不提供）。
 
-`workspace` 从主链路移除（旧配置可忽略）：GUI 只保存 vault，`workspace_root` 与 vault 同根。
+`workspace` 从主链路移除（旧配置可忽略）：源码内 GUI 只保存 vault，`workspace_root` 与 vault 同根。
 `--vault-root` / `DEEPSKY_VAULT_ROOT` 或 `--workspace-root` / `DEEPSKY_WORKSPACE_ROOT`
 仍可用于可选高级入口；都不给时回落到 `--data-root`。
 
@@ -111,7 +117,7 @@ PI 筛片参数全部在 `resources/pi/subframe_defaults.yaml`，PJSR API 与 PI
 - [静态站点：部署 / CSV 契约 / 隐私边界](docs/site.md)
 - [离线星历说明](resources/ephemeris/README.md)
 
-当前版本 **0.6.0**。
+当前版本 **0.6.1**。
 
 ## 开发
 
