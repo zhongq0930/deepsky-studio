@@ -40,7 +40,12 @@ class CancelToken:
 
 
 class TaskThread(QThread):
-    """在后台线程执行 `task(progress_cb, cancel_token)`，结果经 signal 回主线程。"""
+    """在后台线程执行 `task(progress_cb, cancel_token)`，结果经 signal 回主线程。
+
+    0.5.2：`ProgressDialog` 负责在 `finished` 后 `deleteLater()`，避免任务对象
+    泄漏；任务运行期间对话框拒绝关闭，避免 `QThread: Destroyed while running`
+    和“关框后任务继续跑、还能再开一个”的双任务叠加。
+    """
 
     progress = Signal(object)
     finished_ok = Signal(object)
@@ -113,12 +118,28 @@ class ProgressDialog(QDialog):
         self._thread.progress.connect(self._on_progress)
         self._thread.finished_ok.connect(self._on_finished)
         self._thread.failed.connect(self._on_failed)
+        finished = getattr(self._thread, "finished", None)
+        if finished is not None and hasattr(finished, "connect"):
+            # run() 真正返回后才清理，避免在线程还在跑时销毁 QThread。
+            finished.connect(self._thread.deleteLater)
         self._thread.start()
         return self
 
+    def _thread_running(self) -> bool:
+        thread = self._thread
+        if thread is None:
+            return False
+        try:
+            return bool(thread.isRunning())
+        except (AttributeError, RuntimeError):  # 测试假线程 / 对象已回收
+            return False
+
     def wait_task(self) -> None:
         thread = self._thread
-        wait = getattr(thread, "wait", None)
+        try:
+            wait = getattr(thread, "wait", None)
+        except RuntimeError:
+            return
         if callable(wait):
             wait()
 
@@ -128,6 +149,28 @@ class ProgressDialog(QDialog):
             return True
         data = self.result_data or {}
         return bool(data.get("cancelled")) if isinstance(data, dict) else False
+
+    # --- 关窗保护（0.5.2）---
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt 虚函数
+        """任务运行中不允许关窗：先请求取消并忽略本次关闭。"""
+        if self._thread_running():
+            self._begin_cancel_on_close()
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+    def reject(self) -> None:
+        """Esc/关窗都走这里：运行中先取消，等任务处理完当前文件自己结束。"""
+        if self._thread_running():
+            self._begin_cancel_on_close()
+            return
+        super().reject()
+
+    def _begin_cancel_on_close(self) -> None:
+        if not self.cancel_requested:
+            self.request_cancel()
+        self.message_label.setText(
+            "任务仍在运行：已请求取消，处理完当前文件后自动关闭。")
 
     # --- 槽 ---
     def request_cancel(self) -> None:
@@ -167,7 +210,8 @@ class ProgressDialog(QDialog):
         self.completed = True
         if self.isVisible():
             QMessageBox.warning(self, "执行失败", message)
-        self.reject()
+        # 此处 run() 可能还没返回，必须绕过“运行中不许关窗”的保护。
+        super().reject()
 
 
 def run_with_progress(parent, title: str, task, thread_cls=TaskThread,

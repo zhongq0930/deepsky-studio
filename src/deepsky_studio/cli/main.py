@@ -131,12 +131,18 @@ def cmd_verify(args) -> int:
     finally:
         db.close()
 
+    from ..app.environment import describe as describe_env
+
+    environment = describe_env()
     ok = all(v for _, v in resource_checks) and all(v for _, v in schema_checks)
 
     if args.json:
         print(json.dumps({
             "version": __version__,
             "python": sys.version.split()[0],
+            "python_bits": environment["python_bits"],
+            "machine": environment["machine"],
+            "bitness_warning": environment["warning"],
             "data_root": str(roots.root),
             "vault_root": str(roots.vault_root),
             "workspace_root": str(roots.workspace_root),
@@ -150,7 +156,10 @@ def cmd_verify(args) -> int:
         }, ensure_ascii=False, indent=2))
     else:
         print(f"DeepSky Studio {__version__} · verify")
-        print(f"Python: {sys.version.split()[0]}")
+        print(f"Python: {sys.version.split()[0]} ({environment['python_bits']} 位，"
+              f"{environment['machine']})")
+        if environment["warning"]:
+            print(f"  [警告] {environment['warning']}")
         print(f"数据根: {roots.root}")
         print(f"vault: {roots.vault_root}")
         print(f"workspace: {roots.workspace_root}")

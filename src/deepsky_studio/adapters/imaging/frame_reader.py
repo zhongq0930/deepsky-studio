@@ -27,6 +27,12 @@ _PIXEL_SIZE_KEYS = ("XPIXSZ", "PIXSIZE", "PIXSIZUM")
 
 @dataclass
 class FrameData:
+    """一帧的元数据 + 可选像素。
+
+    0.5.2：`data` 默认不再保留（入库只需要哈希/尺寸/头字段）；确需像素时
+    `FrameReader.read(..., keep_pixels=True)` 或直接 `fits.open`。
+    """
+
     path: str
     data: Any
     width: int
@@ -44,13 +50,20 @@ class FrameData:
 
 
 def pixel_hash(data) -> str:
-    """BLAKE2 over 数据体 + 形状 + 位深（跨重导出稳定）。"""
+    """BLAKE2 over 数据体 + 形状 + 位深（跨重导出稳定）。
+
+    0.5.2：C 连续数组直接走 memoryview，不再 `tobytes()` 整幅拷贝；
+    非连续数组才退回一次 `ascontiguousarray`（哈希结果与 0.5.1 完全一致）。
+    """
     import numpy as np
 
+    arr = data if isinstance(data, np.ndarray) else np.asarray(data)
+    if not arr.flags["C_CONTIGUOUS"]:
+        arr = np.ascontiguousarray(arr)
     h = hashlib.blake2b(digest_size=16)
-    h.update(np.ascontiguousarray(data).tobytes())
-    h.update(str(data.shape).encode())
-    h.update(str(data.dtype).encode())
+    h.update(memoryview(arr).cast("B"))
+    h.update(str(arr.shape).encode())
+    h.update(str(arr.dtype).encode())
     return h.hexdigest()
 
 
@@ -109,7 +122,14 @@ class FrameReader:
             return normalizer.normalize(value)
         return normalizer(value)
 
-    def read(self, path: str | Path) -> FrameData:
+    def read(self, path: str | Path, keep_pixels: bool = False) -> FrameData:
+        """读一帧：默认只返回元数据 + 像素哈希，不保留整幅像素数组。
+
+        0.5.2 内存修复：4K 帧（3840×2160 uint16 ≈ 15.8MiB）批量入库时，
+        之前每帧数组都被 FrameData 持有到入库结束，整批常驻导致 MemoryError。
+        现在哈希/尺寸/头字段都在 `with fits.open(...)` 内算完，句柄随即关闭，
+        像素只在 `keep_pixels=True` 时才带回。
+        """
         try:
             import numpy as np
             from astropy.io import fits
@@ -125,18 +145,22 @@ class FrameReader:
                 raise ValueError(f"{p} 无图像数据")
             data = np.asarray(hdu.data)
             header = dict(hdu.header)
+            height = int(data.shape[0])
+            width = int(data.shape[1]) if data.ndim >= 2 else int(data.shape[0])
+            bit_depth = abs(int(header.get("BITPIX", 16)))
+            content_hash = pixel_hash(data)
+            pixels = data if keep_pixels else None
 
         exposure = _first_float(header, _EXPOSURE_KEYS) or 0.0
         fields = extract_header_fields(header, self._normalize_filter)
 
-        bitpix = int(header.get("BITPIX", 16))
         return FrameData(
             path=str(p),
-            data=data,
-            width=int(data.shape[1]) if data.ndim >= 2 else int(data.shape[0]),
-            height=int(data.shape[0]),
-            bit_depth=abs(bitpix),
-            content_hash=pixel_hash(data),
+            data=pixels,
+            width=width,
+            height=height,
+            bit_depth=bit_depth,
+            content_hash=content_hash,
             exposure_s=exposure,
             date_obs=header.get("DATE-OBS"),
             object_name=header.get("OBJECT"),

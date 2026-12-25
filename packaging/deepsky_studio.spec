@@ -5,8 +5,18 @@
     pyinstaller --noconfirm --clean packaging/deepsky_studio.spec
 
 产物：dist/deepsky-studio/deepsky.exe（同目录内含 resources/，可整目录拷走离线使用）。
+
+0.5.2：只允许 64 位 Python 打包。32 位进程地址空间仅 ~2GB，4K 帧批量入库
+（单帧 15.8MiB）会直接 MemoryError，因此在 spec 阶段就拦下。
 """
+import sys
 from pathlib import Path
+
+if sys.maxsize <= 2**32:  # pragma: no cover - 打包期检查
+    raise SystemExit(
+        "打包失败：当前是 32 位 Python，DeepSky Studio 必须用 64 位 Python 打包"
+        "（4K 帧批量入库需要 >2GB 地址空间）。"
+    )
 
 ROOT = Path(SPECPATH).resolve().parent
 

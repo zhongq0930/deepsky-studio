@@ -13,6 +13,36 @@
 | 0.4.1 | 第十一期：真实进度条 | `45d0089` |
 | 0.5.0 | 第十二期：主链路收敛 | `9e5d577`（提交信息已 amend 为 `release: 0.5.0`） |
 
+## 0.5.2 (2026-12-25)
+
+### 修复（内存 / 并发）
+
+- **入库不再保留整批像素数组**（用户报 `MemoryError: unable to allocate 15.8MiB
+  for (3840,2160) uint16`）：`FrameReader.read()` 默认 `keep_pixels=False`，哈希 / 尺寸 /
+  头字段在 `with fits.open` 内算完即关句柄，`FrameData.data` 默认 `None`；`pixel_hash`
+  改为 `memoryview` 直喂哈希，去掉每帧一次整幅 `tobytes()` 拷贝（哈希结果与 0.5.1 一致）。
+- `ImportService` 改为**逐帧入库**（`import_files` / `import_tree` 共用）：读一帧写一帧，
+  不再先把整批 `_Record` 攒在内存里；路径已在库中的帧按 `file_path` 直接复用库内元数据，
+  连像素都不读；session 起止时间在收尾时按帧补齐。
+- GUI「素材整理 → 确认执行」入库时**只索引本批落位文件**（`moved_files`），
+  不再 `import_tree(vault/targets)` 全库重扫——库越大越慢/越占内存的问题消失。
+- GUI「仅入库/索引」改走后台任务 + 进度对话框（可取消），不再在 GUI 主线程同步跑。
+- 进度对话框运行中拒绝关窗（点 X / Esc 会先请求取消并等待任务收尾），任务结束
+  `deleteLater()` 回收线程；发起按钮在任务期间禁用，堵住“关掉进度框再开一个任务”
+  的双任务内存叠加路径。
+- 打包与运行增加 64 位校验：`deepsky verify` 输出 Python 位数并对 32 位给出明确警告；
+  `packaging/build_windows.bat` 与 `packaging/deepsky_studio.spec` 在 32 位下直接失败。
+- README / 手册补充“必须 64 位 Python”的说明。
+
+### 测试
+
+- 新增 16 个回归测试：`FrameData.data is None`、`keep_pixels=True` 可取像素、
+  新旧哈希一致（C 连续 / Fortran 序 / 步长视图）、已入库路径不读文件、`import_files`
+  显式批次、session 时间窗、1000 帧 256×256 入库峰值增量 < 64MB（实测 +18MB，
+  修复前 ≈ +126MB）、关窗只取消不关闭、Esc 不关闭、非运行中可正常关闭、按钮禁用、
+  整理只索引本批、仅入库走后台任务、32 位警告与 `verify --json` 字段；
+  全量 `pytest`：`234 passed`。
+
 ## 0.5.1 (2026-12-25)
 
 ### 修复

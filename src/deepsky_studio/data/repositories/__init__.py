@@ -548,6 +548,28 @@ class SessionRepo:
     def get(self, session_id: int):
         return self._db.conn.execute("SELECT * FROM session WHERE id=?", (session_id,)).fetchone()
 
+    def update_window(self, session_id: int, date_start, date_end) -> None:
+        """0.5.2：流式入库时按帧补齐 session 的起止时间（取更宽的时间窗）。"""
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                "SELECT date_start, date_end FROM session WHERE id=?", (session_id,)
+            ).fetchone()
+            if row is None:
+                return
+            old_start = _parse_dt(row["date_start"])
+            old_end = _parse_dt(row["date_end"])
+            new_start = date_start or old_start
+            new_end = date_end or old_end
+            if old_start and new_start and old_start < new_start:
+                new_start = old_start
+            if old_end and new_end and old_end > new_end:
+                new_end = old_end
+            conn.execute(
+                "UPDATE session SET date_start=?, date_end=? WHERE id=?",
+                (new_start.isoformat() if new_start else None,
+                 new_end.isoformat() if new_end else None, session_id),
+            )
+
     def replace_source_prefix(self, old_prefix: str, new_prefix: str) -> int:
         """布局迁移：同步 session.source_dir 前缀，GUI/报告仍能定位旧数据。"""
         old = str(Path(old_prefix))
@@ -635,6 +657,14 @@ class FrameRepo:
     def get_by_hash(self, content_hash: str):
         row = self._db.conn.execute(
             "SELECT * FROM frame WHERE content_hash=?", (content_hash,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def get_by_path(self, file_path: str):
+        """按落盘路径查已入库帧（0.5.2：重复整理/入库不再重读像素）。"""
+        row = self._db.conn.execute(
+            "SELECT * FROM frame WHERE file_path=? ORDER BY id DESC LIMIT 1",
+            (str(file_path),),
         ).fetchone()
         return dict(row) if row else None
 

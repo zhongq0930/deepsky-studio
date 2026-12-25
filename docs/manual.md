@@ -240,3 +240,7 @@ packaging\build_windows.bat
 
 产物 `dist\deepsky-studio\deepsky.exe`，整目录拷走即可离线运行；
 离线星历见 `resources/ephemeris/README.md`。
+
+必须用 **64 位 Python**：构建脚本会先检查 `sys.maxsize`，32 位直接失败并提示重装；
+`deepsky verify` 也会打印 Python 位数（32 位时给出 MemoryError 风险警告）。
+4K 帧单帧像素约 15.8MiB，32 位进程 2GB 地址空间不足以批量入库。

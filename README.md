@@ -91,7 +91,7 @@ PI 筛片参数全部在 `resources/pi/subframe_defaults.yaml`，PJSR API 与 PI
 - [使用手册](docs/manual.md)
 - [离线星历说明](resources/ephemeris/README.md)
 
-当前版本 **0.5.1**。
+当前版本 **0.5.2**。
 
 ## 开发
 
@@ -102,6 +102,11 @@ uv lock                               # 更新 uv.lock
 
 Windows 打包：执行 `packaging\build_windows.bat`（PyInstaller onedir，
 产物 `dist\deepsky-studio\deepsky.exe`，随包带 `resources/`）。
+
+> 必须使用 **64 位 Python** 打包与运行：4K 帧（3840×2160 uint16 ≈ 15.8MiB）批量入库
+> 需要 >2GB 地址空间，32 位进程会直接 `MemoryError`。`deepsky verify` 会打印
+> Python 位数并在 32 位时给出警告；`packaging/build_windows.bat` 与 `.spec`
+> 在打包前就会拦下 32 位解释器。
 
 ## 许可
 

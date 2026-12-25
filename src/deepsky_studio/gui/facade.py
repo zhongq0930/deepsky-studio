@@ -227,7 +227,9 @@ class GuiFacade:
             "index": None,
         }
         if index and report.ok:
-            payload["index"] = self.index_material(str(self.roots.targets), device)
+            payload["index"] = self.index_files(
+                [item["destination"] for item in report.moved_files], device,
+                source=str(self.roots.targets))
         return payload
 
     def organize_undo(self, journal: str | None = None) -> dict:
@@ -254,6 +256,23 @@ class GuiFacade:
                       Path(self._container.resources_dir) / "profiles" / f"{device}.yaml")
         result = self._container.import_service.import_tree(
             source, device_id=device, site_id=1, verdict_path=verdict_path)
+        return self._index_payload(result)
+
+    def index_files(self, paths, device: str, source: str | None = None,
+                    progress=None, cancel=None) -> dict:
+        """只入库给定文件（0.5.2：整理后只索引本批落位，不再全库重扫）。"""
+        from ..app.bootstrap import ensure_device
+
+        device = device or (self.device_ids()[0] if self.device_ids() else "seestar-s50")
+        ensure_device(self._container, device,
+                      Path(self._container.resources_dir) / "profiles" / f"{device}.yaml")
+        result = self._container.import_service.import_files(
+            paths, device_id=device, site_id=1,
+            source_dir=source, progress=progress, cancel=cancel)
+        return self._index_payload(result)
+
+    @staticmethod
+    def _index_payload(result) -> dict:
         return {
             "scanned": result.scanned_frames,
             "new": result.new_frames,
@@ -298,17 +317,40 @@ class GuiFacade:
                     "index": None,
                 }
                 if index and report.ok and not report.cancelled:
-                    result = container.import_service.import_tree(
-                        str(container.roots.targets), device_id=device, site_id=1,
-                        progress=progress, cancel=cancel)
-                    payload["index"] = {
-                        "scanned": result.scanned_frames,
-                        "new": result.new_frames,
-                        "duplicate": result.duplicate_frames,
-                        "matched_slots": result.matched_slots,
-                        "note": result.note,
-                    }
+                    # 0.5.2：只入库本次落位文件，不再 import_tree(roots.targets) 全库重扫。
+                    destinations = [item["destination"] for item in report.moved_files]
+                    if destinations:
+                        result = container.import_service.import_files(
+                            destinations, device_id=device, site_id=1,
+                            source_dir=container.roots.targets,
+                            progress=progress, cancel=cancel)
+                        payload["index"] = {
+                            "scanned": result.scanned_frames,
+                            "new": result.new_frames,
+                            "duplicate": result.duplicate_frames,
+                            "matched_slots": result.matched_slots,
+                            "note": result.note,
+                        }
                 return payload
+
+        return task
+
+    def index_task(self, source: str, device: str, verdict_path: str | None = None):
+        """「仅入库/索引」后台任务：带进度与取消，不在 GUI 主线程同步跑。"""
+        source = str(source)
+        device = device or "seestar-s50"
+        verdict = str(verdict_path) if verdict_path else None
+
+        def task(progress, cancel):
+            from ..app.bootstrap import ensure_device
+
+            with self._worker() as container:
+                ensure_device(container, device,
+                              Path(container.resources_dir) / "profiles" / f"{device}.yaml")
+                result = container.import_service.import_tree(
+                    source, device_id=device, site_id=1, verdict_path=verdict,
+                    progress=progress, cancel=cancel)
+                return self._index_payload(result)
 
         return task
 

@@ -5,6 +5,10 @@
 - 目标名归一：M 16 / M16 → M16；M16_1 → 目标 M16 + 面板 1；IC 1318B 保持独立目标。
 - 外部筛片清单可选：只把判废帧标 EXTERNAL_REJECTED；无清单时全部计为通过并标“未筛”。
 - 有效积分只累计 qc_status='ACCEPTED' 的 LIGHT 帧。
+
+0.5.2 内存修复：
+- 逐帧入库（读一帧写一帧），不再把整批帧记录留在内存里等分组；
+- `FrameReader.read()` 默认不保留像素；路径已在库中的帧连像素都不读。
 """
 from __future__ import annotations
 
@@ -46,17 +50,6 @@ class ImportResult:
     note: str = ""
 
 
-@dataclass
-class _Record:
-    frame_data: object
-    path: Path
-    target_id: int
-    panel: str | None
-    night_date: str
-    filter: str
-    exposure_s: float
-
-
 class ImportService:
     def __init__(self, frame_reader, session_repo: SessionRepo,
                  frame_repo: FrameRepo, target_repo: TargetRepo,
@@ -86,20 +79,64 @@ class ImportService:
         files = self._scan(root, recursive)
         if not files:
             raise FileNotFoundError(f"{root} 下无 .fit/.fits/.fts 帧")
+        return self.import_files(
+            files, device_id, site_id=site_id, source_dir=root,
+            verdict_path=verdict_path, timezone=timezone,
+            progress=progress, cancel=cancel,
+        )
+
+    def import_files(self, paths, device_id: str,
+                     site_id: int | None = None,
+                     source_dir: str | Path | None = None,
+                     verdict_path: str | Path | None = None,
+                     timezone: str | None = None,
+                     progress=None, cancel=None) -> ImportResult:
+        """逐帧入库：读一帧、写一帧，内存不随帧数线性上涨（0.5.2）。
+
+        - `file_path` 已在库中：复用库里的哈希/尺寸，不读像素、不重算哈希；
+        - 其余帧走 `FrameReader.read()`（默认只回元数据，不回像素数组）；
+        - GUI「整理后只入库本批落位文件」也走这里，不再全库重扫。
+        """
+        files = [Path(p) for p in paths]
+        files = [p for p in files if p.is_file() and p.suffix.lower() in _FITS_SUFFIXES]
+        if not files:
+            raise FileNotFoundError("没有可入库的 .fit/.fits/.fts 帧")
+        root = Path(source_dir) if source_dir else files[0].parent
 
         manifest = VerdictManifest.load(verdict_path) if verdict_path else None
         tz = timezone or self._timezone
         result = ImportResult(scanned_frames=len(files), unreviewed=manifest is None,
                               verdict_source=manifest.source if manifest else None)
         target_cache: dict[str, int] = {}
-        records: list[_Record] = []
+        session_cache: dict[tuple, int] = {}
+        session_window: dict[int, list] = {}
+        created_ids: set[int] = set()
+        reused_ids: set[int] = set()
+        touched_sessions: set[int] = set()
+        touched_targets: set[int] = set()
         unlisted = 0
         total = len(files)
+        processed = 0
         emit(progress, "index", 0, total, "", f"开始入库 {total} 帧")
 
         for index, fp in enumerate(files, 1):
             if is_cancelled(cancel):
                 break
+            processed = index
+
+            existing = self._frames.get_by_path(str(fp))
+            if existing is not None:
+                accepted, was_unlisted = self._reindex_existing(existing, manifest, result)
+                unlisted += int(was_unlisted)
+                if accepted:
+                    result.accepted_frames += 1
+                else:
+                    result.rejected_frames += 1
+                touched_sessions.add(int(existing["session_id"]))
+                reused_ids.add(int(existing["session_id"]))
+                emit(progress, "index", index, total, fp, "已入库（复用已有记录）")
+                continue
+
             fd = self._reader.read(fp)
             raw_name = (clean_text(fd.object_name)
                         or target_from_filename(fp.name)
@@ -109,85 +146,86 @@ class ImportService:
             canonical = canonical_target_name(base)
             target_id = self._resolve_target(canonical, base, target_cache)
             night = night_of(fd.date_obs, fp.name, tz=tz) or "UNKNOWN_NIGHT"
-            records.append(_Record(
-                frame_data=fd, path=fp, target_id=target_id, panel=panel,
-                night_date=night, filter=fd.filter or "UNKNOWN",
-                exposure_s=float(fd.exposure_s or 0.0),
-            ))
-            emit(progress, "index", index, total, fp, "已读取头信息")
+            rec_filter = fd.filter or "UNKNOWN"
+            rec_exposure = float(fd.exposure_s or 0.0)
 
-        groups: dict[tuple, list[_Record]] = {}
-        for rec in records:
-            key = (rec.target_id, device_id, rec.night_date, rec.filter,
-                   round(rec.exposure_s, 3))
-            groups.setdefault(key, []).append(rec)
-
-        touched_sessions: set[int] = set()
-        touched_targets: set[int] = set()
-        for (target_id, dev_id, night, filter_name, exposure_s), group in groups.items():
-            session_id, reused = self._get_or_create_session(
-                root, target_id, dev_id, site_id, night, filter_name,
-                exposure_s, group, manifest, result,
-            )
-            if reused:
-                result.reused_sessions += 1
-            else:
-                result.created_sessions += 1
+            key = (target_id, device_id, night, rec_filter, round(rec_exposure, 3))
+            session_id = session_cache.get(key)
+            if session_id is None:
+                session_id, created = self._ensure_session(
+                    root, target_id, device_id, site_id, night, rec_filter,
+                    rec_exposure, manifest,
+                )
+                session_cache[key] = session_id
+                if created:
+                    created_ids.add(session_id)
+                    session_window[session_id] = [None, None]
+                else:
+                    reused_ids.add(session_id)
             touched_sessions.add(session_id)
             touched_targets.add(target_id)
+            window = session_window.get(session_id)
+            seen = _parse_dt(fd.date_obs)
+            if window is not None and seen is not None:
+                if window[0] is None or seen < window[0]:
+                    window[0] = seen
+                if window[1] is None or seen > window[1]:
+                    window[1] = seen
 
-            for rec in group:
-                fd = rec.frame_data
-                verdict = manifest.status_for(rec.path) if manifest else None
-                if manifest is None:
-                    accepted, reason = True, None
-                elif verdict is None:
-                    accepted, reason = True, None
-                    unlisted += 1
-                else:
-                    accepted = verdict.accepted
-                    reason = verdict.reason
-                status = "ACCEPTED" if accepted else "EXTERNAL_REJECTED"
-                vault_path, workspace_path = self._storage_paths(rec.path)
-                frame = Frame(
-                    id=None, session_id=session_id, target_id=rec.target_id,
-                    panel=rec.panel, role="LIGHT", file_path=str(rec.path),
-                    content_hash=fd.content_hash, width=fd.width, height=fd.height,
-                    exposure_s=fd.exposure_s, date_obs=fd.date_obs,
-                    filter=fd.filter, gain=fd.gain, binning=fd.binning,
-                    header_json=fd.header_json, qc_status=status,
-                    reject_reason=reason,
-                    vault_path=vault_path, workspace_path=workspace_path,
-                    storage_state="VAULT" if vault_path else "WORKSPACE",
-                )
-                fid = self._frames.upsert(frame)
-                if fid is None:
-                    result.duplicate_frames += 1
-                    existing = self._frames.get_by_hash(fd.content_hash)
-                    if existing:
-                        self._frames.update_import_meta(
-                            existing["id"], rec.target_id, rec.panel,
-                            vault_path=vault_path, workspace_path=workspace_path,
+            verdict = manifest.status_for(fp) if manifest else None
+            if manifest is None:
+                accepted, reason = True, None
+            elif verdict is None:
+                accepted, reason = True, None
+                unlisted += 1
+            else:
+                accepted = verdict.accepted
+                reason = verdict.reason
+            status = "ACCEPTED" if accepted else "EXTERNAL_REJECTED"
+            vault_path, workspace_path = self._storage_paths(fp)
+            frame = Frame(
+                id=None, session_id=session_id, target_id=target_id,
+                panel=panel, role="LIGHT", file_path=str(fp),
+                content_hash=fd.content_hash, width=fd.width, height=fd.height,
+                exposure_s=fd.exposure_s, date_obs=fd.date_obs,
+                filter=fd.filter, gain=fd.gain, binning=fd.binning,
+                header_json=fd.header_json, qc_status=status,
+                reject_reason=reason,
+                vault_path=vault_path, workspace_path=workspace_path,
+                storage_state="VAULT" if vault_path else "WORKSPACE",
+            )
+            fid = self._frames.upsert(frame)
+            if fid is None:
+                result.duplicate_frames += 1
+                duplicate = self._frames.get_by_hash(fd.content_hash)
+                if duplicate:
+                    self._frames.update_import_meta(
+                        duplicate["id"], target_id, panel,
+                        vault_path=vault_path, workspace_path=workspace_path,
+                    )
+                    if str(duplicate.get("storage_state") or "") != "DELETED":
+                        merged_vault = vault_path or duplicate.get("vault_path")
+                        merged_workspace = workspace_path or duplicate.get("workspace_path")
+                        self._frames.set_storage(
+                            duplicate["id"], merged_vault, merged_workspace,
+                            storage_state_for(merged_vault, merged_workspace),
                         )
-                        if str(existing.get("storage_state") or "") != "DELETED":
-                            merged_vault = vault_path or existing.get("vault_path")
-                            merged_workspace = workspace_path or existing.get("workspace_path")
-                            self._frames.set_storage(
-                                existing["id"], merged_vault, merged_workspace,
-                                storage_state_for(merged_vault, merged_workspace),
-                            )
-                        if manifest is not None:
-                            self._frames.set_verdict(existing["id"], status, reason)
-                        touched_sessions.add(int(existing["session_id"]))
-                else:
-                    result.new_frames += 1
-                if accepted:
-                    result.accepted_frames += 1
-                else:
-                    result.rejected_frames += 1
+                    if manifest is not None:
+                        self._frames.set_verdict(duplicate["id"], status, reason)
+                    touched_sessions.add(int(duplicate["session_id"]))
+            else:
+                result.new_frames += 1
+            if accepted:
+                result.accepted_frames += 1
+            else:
+                result.rejected_frames += 1
+            emit(progress, "index", index, total, fp, "已入库")
 
         note = self._session_note(manifest, unlisted)
         for session_id in sorted(touched_sessions):
+            window = session_window.get(session_id)
+            if window is not None and (window[0] is not None or window[1] is not None):
+                self._sessions.update_window(session_id, window[0], window[1])
             effective_h = self._refresh_session(session_id, note)
             row = self._sessions.get(session_id)
             if row and row["target_id"] is not None:
@@ -202,8 +240,10 @@ class ImportService:
 
         result.session_ids = sorted(touched_sessions)
         result.target_ids = sorted(touched_targets)
+        result.created_sessions = len(created_ids)
+        result.reused_sessions = len(reused_ids)
         result.note = note
-        emit(progress, "index", len(records), total, "",
+        emit(progress, "index", processed, total, "",
              f"入库完成：新 {result.new_frames} / 重复 {result.duplicate_frames}")
         return result
 
@@ -268,26 +308,55 @@ class ImportService:
         cache[canonical] = target_id
         return target_id
 
-    def _get_or_create_session(self, root: Path, target_id: int, device_id: str,
-                               site_id: int | None, night: str, filter_name: str,
-                               exposure_s: float, group: list[_Record],
-                               manifest: VerdictManifest | None,
-                               result: ImportResult) -> tuple[int, bool]:
+    def _ensure_session(self, root: Path, target_id: int, device_id: str,
+                        site_id: int | None, night: str, filter_name: str,
+                        exposure_s: float,
+                        manifest: VerdictManifest | None) -> tuple[int, bool]:
+        """按 目标×机身×夜×滤镜×曝光 复用或新建 session；新建时 created=True。"""
         existing = self._sessions.find_by_key(
             target_id, device_id, night, filter_name, exposure_s)
-        dates = [_parse_dt(r.frame_data.date_obs) for r in group]
-        dates = [d for d in dates if d is not None]
         if existing:
-            return int(existing["id"]), True
+            return int(existing["id"]), False
         session = Session(
             id=None, target_id=target_id, device_profile_id=device_id,
             site_id=site_id, source_dir=str(root), night_date=night,
-            date_start=min(dates) if dates else None,
-            date_end=max(dates) if dates else None,
+            date_start=None, date_end=None,
             sub_exposure_s=exposure_s, filter=filter_name,
-            total_frames=len(group), notes=self._session_note(manifest, 0),
+            total_frames=0, notes=self._session_note(manifest, 0),
         )
-        return self._sessions.create(session), False
+        return self._sessions.create(session), True
+
+    def _reindex_existing(self, row: dict, manifest: VerdictManifest | None,
+                          result: ImportResult) -> tuple[bool, bool]:
+        """已入库路径：不读像素，只刷新存储维度与筛片结论。
+
+        返回 (是否通过, 是否属于清单未覆盖帧)。
+        """
+        result.duplicate_frames += 1
+        verdict = manifest.status_for(Path(row["file_path"])) if manifest else None
+        accepted, reason, unlisted = True, None, False
+        if manifest is not None:
+            if verdict is None:
+                unlisted = True
+            else:
+                accepted = verdict.accepted
+                reason = verdict.reason
+        vault_path, workspace_path = self._storage_paths(Path(row["file_path"]))
+        self._frames.update_import_meta(
+            int(row["id"]), row.get("target_id"), row.get("panel"),
+            vault_path=vault_path, workspace_path=workspace_path,
+        )
+        if str(row.get("storage_state") or "") != "DELETED":
+            merged_vault = vault_path or row.get("vault_path")
+            merged_workspace = workspace_path or row.get("workspace_path")
+            self._frames.set_storage(
+                int(row["id"]), merged_vault, merged_workspace,
+                storage_state_for(merged_vault, merged_workspace),
+            )
+        if manifest is not None:
+            self._frames.set_verdict(
+                int(row["id"]), "ACCEPTED" if accepted else "EXTERNAL_REJECTED", reason)
+        return accepted, unlisted
 
     def _refresh_session(self, session_id: int, note: str | None) -> float:
         frames = [f for f in self._frames.list_by_session(session_id)

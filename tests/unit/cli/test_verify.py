@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+from deepsky_studio.app.environment import bitness_warning, python_bits
 from deepsky_studio.app.paths import DataRoots
 from deepsky_studio.cli.main import main
 
@@ -14,6 +17,7 @@ def test_verify_creates_tree_and_database(tmp_path, capsys):
 
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
+    assert payload["python_bits"] in (32, 64)
     assert payload["schema_version"] == 9
     assert payload["applied_migrations"] == [1, 2, 3, 4, 5, 6, 7, 9]
     assert all(payload["resources"].values())
@@ -57,6 +61,32 @@ def test_plan_parser_defaults_to_dry_run():
     args = build_parser().parse_args(["plan", "--week", "2026-12-14"])
     assert args.apply is False
     assert args.device == "seestar-s50"
+
+
+def test_python_bits_reports_current_interpreter():
+    assert python_bits() in (32, 64)
+    if python_bits() == 64:
+        assert bitness_warning() == ""
+
+
+def test_bitness_warning_for_32bit(monkeypatch):
+    import deepsky_studio.app.environment as environment
+
+    monkeypatch.setattr(environment.sys, "maxsize", 2**31 - 1)
+    assert environment.python_bits() == 32
+    assert "32 位" in environment.bitness_warning()
+    assert "64 位" in environment.bitness_warning()
+
+
+def test_verify_json_warns_on_32bit(tmp_path, capsys, monkeypatch):
+    import deepsky_studio.app.environment as environment
+
+    monkeypatch.setattr(environment.sys, "maxsize", 2**31 - 1)
+    code = main(["verify", "--data-root", str(tmp_path), "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["python_bits"] == 32
+    assert "32 位" in payload["bitness_warning"]
 
 
 def test_channels_csv_export(tmp_path):

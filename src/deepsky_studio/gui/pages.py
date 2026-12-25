@@ -5,6 +5,7 @@ group / pi / mosaic 放在「高级」页，可选，不是主链路的必经步
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 
 from PySide6.QtCore import QDate
@@ -113,6 +114,19 @@ def _run_progress(parent, title: str, task) -> dict:
     return data
 
 
+@contextmanager
+def _busy(*buttons):
+    """任务期间禁用发起按钮，结束后恢复（0.5.2：防“关框再开”双任务）。"""
+    active = [button for button in buttons if button is not None]
+    for button in active:
+        button.setEnabled(False)
+    try:
+        yield
+    finally:
+        for button in active:
+            button.setEnabled(True)
+
+
 def _path_check_text(data: dict) -> str:
     """把 path check 结果压成可读文本（含缺失示例与建议）。"""
     lines = [
@@ -179,7 +193,8 @@ def _migrate_layout(parent, facade, status: QLabel) -> None:
                     f"并更新数据库路径。\n继续？"):
         return
     try:
-        report = _run_progress(parent, "迁移旧目录", facade.layout_task())
+        with _busy(getattr(parent, "layout_button", None)):
+            report = _run_progress(parent, "迁移旧目录", facade.layout_task())
     except RuntimeError as exc:
         status.setText(f"迁移失败：{exc}")
         return
@@ -353,7 +368,9 @@ class OrganizePage(QWidget):
         task = self._facade.organize_task(
             self._source(), self._device(), index=self.index_check.isChecked())
         try:
-            result = _run_progress(self, "整理素材", task)
+            with _busy(self.apply_button, self.index_button,
+                       self.preview_button, self.undo_button):
+                result = _run_progress(self, "整理素材", task)
         except RuntimeError as exc:
             self.status.setText(f"整理失败：\n{exc}")
             _warn(self, str(exc))
@@ -391,10 +408,16 @@ class OrganizePage(QWidget):
         if not self._source():
             _warn(self, "请先选择源目录")
             return
+        task = self._facade.index_task(self._source(), self._device())
         try:
-            result = self._facade.index_material(self._source(), self._device())
+            with _busy(self.index_button, self.apply_button, self.preview_button):
+                result = _run_progress(self, "仅入库/索引", task)
         except (FileNotFoundError, RuntimeError, ValueError) as exc:
             self.status.setText(f"入库失败：{exc}")
+            return
+        if result.get("cancelled"):
+            self.status.setText(
+                f"已取消；已入库 {result.get('new', 0)} 帧（可按 vault 路径继续）")
             return
         self.status.setText(
             f"入库完成：扫描 {result['scanned']}；新 {result['new']}；"
@@ -490,7 +513,8 @@ class ScreenPage(QWidget):
 
         if task is not None:
             try:
-                data = _run_progress(self, "回填筛片结果", task)
+                with _busy(self.backfill_button, self.export_button):
+                    data = _run_progress(self, "回填筛片结果", task)
             except RuntimeError as exc:
                 self.status.setText(f"回填失败：{exc}")
                 return
@@ -816,7 +840,8 @@ class ConfigPage(TablePage):
                 f"这些文件删除后不可恢复；vault 内的素材不受影响。\n继续？"):
             return
         try:
-            data = _run_progress(self, "清理 workspace", self._facade.clean_task())
+            with _busy(self.clean_button):
+                data = _run_progress(self, "清理 workspace", self._facade.clean_task())
         except RuntimeError as exc:
             self.roots_status.setText(f"清理失败：{exc}")
             return
