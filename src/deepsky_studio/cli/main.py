@@ -30,6 +30,11 @@
 第十一期（进度与取消）：
   长操作（organize / layout migrate / cull --delete-rejected / clean --workspace）
   实时打印 `[phase] 已处理/总数 当前文件` 单行进度。
+
+0.6.0（静态站点）：
+  deepsky site export --out DIR       导出 data.json/data.js 并复制静态站点（默认 dist/site）
+  deepsky site ingest --screening CSV 回填外部筛片结果后自动重导出站点数据
+  站点前端在仓库 site/（纯静态、无 CDN/无构建）；本地 GUI 变为可选入口。
 """
 from __future__ import annotations
 
@@ -617,7 +622,8 @@ def cmd_cull(args) -> int:
     progress = None if args.json else _ProgressPrinter()
     try:
         service = CullService(roots, container.frame_repo,
-                              rollup=container.import_service.rollup_hours)
+                              rollup=container.import_service.rollup_hours,
+                              session_repo=container.session_repo)
         report = service.run(args.report, delete_rejected=args.delete_rejected,
                              yes=args.yes, dry_run=args.dry_run,
                              progress=progress)
@@ -1089,6 +1095,71 @@ def cmd_artifact(args) -> int:
     return 0
 
 
+def cmd_site(args) -> int:
+    """0.6.0：静态站点数据导出 / 筛片回填后自动重导出（只读库，除回填判定）。"""
+    from ..services.cull_service import CullService
+    from ..services.screening_service import ScreeningService
+    from ..services.site_service import SiteService
+
+    roots, container = _build_container(args)
+    printer = None
+    payload: dict = {"action": args.site_action}
+    try:
+        site = SiteService(
+            roots, container.target_repo, container.channel_repo,
+            container.session_repo, container.plan_repo,
+            container.device_repo, container.artifact_repo,
+            settings_repo=container.settings_repo,
+        )
+        if args.site_action == "ingest":
+            cull = CullService(roots, container.frame_repo,
+                               rollup=container.import_service.rollup_hours,
+                               session_repo=container.session_repo)
+            screening = ScreeningService(roots, None,
+                                         frame_repo=container.frame_repo, cull=cull)
+            printer = None if args.json else _ProgressPrinter()
+            payload["ingest"] = screening.backfill(
+                args.screening,
+                delete_rejected=args.delete_rejected,
+                yes=args.yes,
+                progress=printer,
+            )
+        exported = site.export(args.out, include_paths=args.include_paths)
+        payload["export"] = exported.as_dict()
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"站点任务失败：{exc}", file=sys.stderr)
+        return 1
+    finally:
+        if printer is not None:
+            printer.finish()
+        container.db.close()
+
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"数据根: {roots.root}")
+    ingest = payload.get("ingest")
+    if ingest is not None:
+        print(f"筛片回填: 匹配 {ingest['matched']}/{ingest['reported']}，"
+              f"通过 {ingest['accepted']}，判废 {ingest['rejected']}，"
+              f"未匹配 {ingest['unmatched']}")
+        if ingest.get("dry_run") and args.delete_rejected:
+            print("判废文件删除为 DRY-RUN；加 --yes 执行删除")
+        print(f"结果已归档: {ingest.get('archived_result', '-')}")
+    exported = payload["export"]
+    overview = exported["overview"]
+    print(f"站点已导出: {exported['out_dir']}")
+    print(f"  文件: {', '.join(exported['files'])}")
+    print(f"  总览: 目标 {overview['targets']} · session {overview['sessions']} · "
+          f"帧 {overview['frames']}（通过 {overview['accepted']} / "
+          f"判废 {overview['rejected']} / 未筛 {overview['unscreened']}）· "
+          f"有效 {overview['effective_hours']}h")
+    print(f"  打开: {Path(exported['out_dir']) / 'index.html'}（可直接双击；"
+          f"Trae 静态部署见 docs/site.md）")
+    return 0
+
+
 def _num(value, digits: int) -> str:
     if value is None:
         return "-"
@@ -1329,6 +1400,32 @@ def build_parser() -> argparse.ArgumentParser:
     art_list.add_argument("--target", type=int, default=None)
     art_list.add_argument("--json", action="store_true")
     artifact.set_defaults(func=cmd_artifact)
+
+    site = sub.add_parser("site", parents=[common],
+                          help="静态站点：导出数据 / 回填筛片后自动更新")
+    site_sub = site.add_subparsers(dest="site_action", required=True)
+    site_export = site_sub.add_parser("export", parents=[common],
+                                      help="导出 data.json/data.js 并复制静态站点")
+    site_export.add_argument("--out", default="dist/site",
+                             help="输出目录（默认 dist/site）")
+    site_export.add_argument("--include-paths", action="store_true",
+                             help="附带绝对路径（仅私有场景，默认只输出相对路径/聚合）")
+    site_export.add_argument("--json", action="store_true", help="以 JSON 输出")
+    site_export.set_defaults(func=cmd_site)
+    site_ingest = site_sub.add_parser("ingest", parents=[common],
+                                      help="回填外部筛片 CSV，并自动重导出站点数据")
+    site_ingest.add_argument("--screening", required=True,
+                             help="外部筛片结果 CSV（PI SubframeSelector / AstroStack）")
+    site_ingest.add_argument("--out", default="dist/site",
+                             help="导出目录（默认 dist/site）")
+    site_ingest.add_argument("--include-paths", action="store_true",
+                             help="附带绝对路径（仅私有场景）")
+    site_ingest.add_argument("--delete-rejected", action="store_true",
+                             help="同时清理判废文件（默认 dry-run，需再加 --yes）")
+    site_ingest.add_argument("--yes", action="store_true",
+                             help="确认真的删除判废文件")
+    site_ingest.add_argument("--json", action="store_true", help="以 JSON 输出")
+    site_ingest.set_defaults(func=cmd_site)
 
     return parser
 

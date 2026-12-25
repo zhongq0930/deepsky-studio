@@ -385,6 +385,7 @@ class GuiFacade:
 
             with self._worker() as container:
                 cull = CullService(container.roots, container.frame_repo,
+                                   session_repo=container.session_repo,
                                    rollup=container.import_service.rollup_hours)
                 service = ScreeningService(container.roots, self._scanner(),
                                            frame_repo=container.frame_repo, cull=cull)
@@ -628,6 +629,7 @@ class GuiFacade:
         from ..services.screening_service import ScreeningService
 
         cull = CullService(self.roots, self._container.frame_repo,
+                           session_repo=self._container.session_repo,
                            rollup=self._container.import_service.rollup_hours)
         return ScreeningService(self.roots, self._scanner(),
                                 frame_repo=self._container.frame_repo, cull=cull)

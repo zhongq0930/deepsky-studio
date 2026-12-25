@@ -147,7 +147,10 @@ deepsky artifact reject --id 1 --reason 星点拖尾 --deficit-min 45
 deepsky artifact list --target 1
 ```
 
-## 九、桌面界面
+## 九、桌面界面（可选，0.6.0 起逐步弃用）
+
+> 0.6.0 起管理界面推荐使用静态站点（见「九·五」）。GUI 仍可用，但不是站点的前置条件，
+> 也不再是唯一入口；两者读同一份 SQLite/vault。
 
 ```bash
 deepsky-gui --data-root ./data
@@ -231,6 +234,18 @@ deepsky-gui --data-root ./data
   删除只保留判废记录（DB 里 `qc_status` 历史仍在）。
 - SQLite 连接不跨线程：GUI 的后台任务在 worker 线程内新建容器（新连接），
   与 CLI 走同一 service 逻辑，行为一致。
+
+## 九·五、静态站点（0.6.0，推荐）
+
+```bash
+deepsky site export --out dist/site       # 导出数据 + 复制 site/ 静态前端
+deepsky site ingest --screening 结果.csv   # 回填筛片并自动重导出
+```
+
+`dist/site/index.html` 可直接双击打开；部署到 Trae 静态站点时把 `dist/site/`
+整个目录当站点根，无构建、无 CDN、无后端。默认不输出绝对路径
+（`--include-paths` 仅限私有场景）。完整说明见 [site.md](site.md)：
+日常流程、CSV 契约、隐私边界与页面清单。
 
 ## 十、打包（Windows）
 

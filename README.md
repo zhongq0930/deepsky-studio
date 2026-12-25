@@ -24,7 +24,26 @@ deepsky pi --run [--output DIR]            # WBPP 批次（可选，默认输出
 deepsky mosaic check --dir ./mosaic        # 马赛克三断言
 ```
 
-## GUI 主链路（推荐）
+## 静态站点（0.6.0 起，推荐）
+
+管理界面改为 Trae 部署的纯静态站点；Python 只负责本地整理/导出与数据计算
+（没有后端、登录或服务器依赖）：
+
+```bash
+deepsky site export --out dist/site      # 生成 data.json/data.js + 复制 site/ 静态前端
+deepsky site ingest --screening 结果.csv  # 回填外部筛片后自动重导出
+```
+
+- `dist/site/index.html` 可直接双击打开（`data.js` 提供 `window.DEEPSKY_DATA`）；
+- 页面：总览 / 素材库 / 计划 / 筛片，深色响应式，显示版本与数据更新时间；
+- 默认**不输出绝对路径**（只有相对 vault 的路径或聚合）；`--include-paths`
+  仅限私有场景，详见 [docs/site.md](docs/site.md)；
+- 部署到 Trae 静态站点时把 `dist/site/` 整个目录作为站点根即可，无构建步骤。
+
+## GUI 主链路（可选，逐步弃用）
+
+> 0.6.0 起 GUI 降级为可选入口：站点不是 GUI 的前置条件，GUI 也不是站点的前置条件；
+> 两者读同一份 SQLite/vault，新功能优先在 CLI + 静态站点落地。
 
 ```bash
 deepsky-gui --data-root ./data
@@ -89,9 +108,10 @@ PI 筛片参数全部在 `resources/pi/subframe_defaults.yaml`，PJSR API 与 PI
 - [架构说明](docs/architecture.md)
 - [开发方案（分期与验收）](docs/development_plan.md)
 - [使用手册](docs/manual.md)
+- [静态站点：部署 / CSV 契约 / 隐私边界](docs/site.md)
 - [离线星历说明](resources/ephemeris/README.md)
 
-当前版本 **0.5.2**。
+当前版本 **0.6.0**。
 
 ## 开发
 

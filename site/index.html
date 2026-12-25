@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DeepSky Studio · 巡星计划</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E%E2%9C%A6%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">✦</span>
+      <div>
+        <h1>DeepSky Studio</h1>
+        <p class="subtitle">深空摄影素材与巡星计划</p>
+      </div>
+    </div>
+    <div class="meta" id="meta">
+      <span class="pill" id="version-pill">版本 —</span>
+      <span class="pill" id="updated-pill">数据更新时间 —</span>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs" aria-label="页面切换">
+    <button type="button" class="tab is-active" data-tab="overview">总览</button>
+    <button type="button" class="tab" data-tab="library">素材库</button>
+    <button type="button" class="tab" data-tab="plans">计划</button>
+    <button type="button" class="tab" data-tab="screening">筛片</button>
+  </nav>
+
+  <main>
+    <div class="notice" id="notice" hidden></div>
+
+    <section class="panel is-active" id="panel-overview">
+      <div class="cards" id="overview-cards"></div>
+      <div class="block">
+        <h2>目标 × 通道进度</h2>
+        <p class="hint">按缺口从大到小排列；进度只累计外部筛片通过的帧。</p>
+        <div id="target-progress" class="progress-list"></div>
+      </div>
+      <div class="block">
+        <h2>成品与验收</h2>
+        <div id="artifact-list" class="table-wrap"></div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-library">
+      <div class="block">
+        <div class="block-head">
+          <h2>拍摄 session</h2>
+          <input type="search" id="session-filter" placeholder="筛选：目标 / 机身 / 夜 / 滤镜" aria-label="筛选 session">
+        </div>
+        <div id="session-table" class="table-wrap"></div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-plans">
+      <div class="block">
+        <h2>活跃计划槽</h2>
+        <p class="hint">只列出当前活跃计划夜里的 slot；DONE/PARTIAL 表示已回写实际拍摄量。</p>
+        <div id="plan-table" class="table-wrap"></div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-screening">
+      <div class="block">
+        <h2>筛片待办</h2>
+        <p class="hint">这些 session 还没有外部筛片结论，帧数按“未筛”统计。用
+          <code>deepsky site ingest --screening 结果.csv</code> 回填后站点会自动更新。</p>
+        <div id="screening-table" class="table-wrap"></div>
+      </div>
+      <div class="block">
+        <h2>CSV 契约</h2>
+        <p class="hint">至少包含“文件标识 + 判定”两列，兼容 PI SubframeSelector 与 AstroStack 导出。</p>
+        <div id="csv-contract" class="contract"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>静态站点 · 只读数据快照 · 无登录/无后端</span>
+    <span id="privacy-note"></span>
+  </footer>
+
+  <script>
+    // 先加载数据：导出目录里有 data.js；?demo=1 时用 demo.js（仅示例，不是真实业务数据）。
+    (function () {
+      var demo = new URLSearchParams(location.search).get("demo") === "1";
+      function addScript(src) {
+        var el = document.createElement("script");
+        el.src = src;
+        el.async = false;
+        document.head.appendChild(el);
+      }
+      if (demo) addScript("demo.js");
+      addScript("data.js");
+    })();
+  </script>
+  <script src="app.js"></script>
+</body>
+</html>

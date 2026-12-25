@@ -13,6 +13,40 @@
 | 0.4.1 | 第十一期：真实进度条 | `45d0089` |
 | 0.5.0 | 第十二期：主链路收敛 | `9e5d577`（提交信息已 amend 为 `release: 0.5.0`） |
 
+## 0.6.0 (2026-12-25)
+
+### 新增（静态站点）
+
+- `deepsky site export --out <dir>`（默认 `dist/site`）：从 SQLite + vault 聚合，
+  生成 `data.json` 与 `data.js`（`window.DEEPSKY_DATA = ...`，`file://` 可直接打开），
+  并复制 `site/` 纯静态前端。
+  数据包含：总览（目标/session/帧数/通过/判废/未筛/有效积分）、目标 × 通道进度与缺口、
+  session 列表（目标/机身/天文夜/滤镜/曝光/gain/bin/帧数/通过/判废/未筛/有效积分）、
+  活跃计划槽、成品与验收状态、筛片待办。
+- `deepsky site ingest --screening <csv>`：复用外部筛片回填（PI SubframeSelector /
+  AstroStack CSV），幂等，成功后自动重导出站点数据；CSV 归档到
+  `vault/targets/screen/screen_result.csv`。
+- 新增 `site/` 纯静态前端（HTML/CSS/JS，无 CDN、无构建）：总览 / 素材库 / 计划 / 筛片，
+  深色响应式，显示版本与数据更新时间，带空数据状态与 `?demo=1` 示例开关。
+- 新增 `docs/site.md`：Trae 静态部署步骤、CSV 契约、日常流程、隐私边界。
+
+### 变更
+
+- 隐私：站点默认**不输出绝对路径**（只输出相对 vault 的路径或聚合），
+  `--include-paths` 才附加 `*_abs` 字段，仅供私有场景。
+- 筛片回填会写入 session 的筛片来源备注，站点据此区分「已筛 / 待筛」，
+  第一次回填后不再把整批已筛帧算作“未筛”。
+- 本地 PySide6 GUI 降级为**可选入口**（逐步弃用），不再是主推荐路径；
+  站点与 GUI 互不依赖，都读同一份 SQLite/vault。
+- 打包 datas 增加 `site/`，PyInstaller onedir 产物可直接 `site export`。
+
+### 测试
+
+- 新增 10 个测试：导出 schema 与文件齐全、无绝对路径（默认）、
+  `--include-paths` 显式开启、目标/通道/计划/成品字段、空库导出、
+  静态资源互相引用且无外链、demo 数据可解析、`site ingest` 幂等并自动重导出、
+  缺失 CSV 报错；全量 `pytest`：`244 passed`。
+
 ## 0.5.2 (2026-12-25)
 
 ### 修复（内存 / 并发）

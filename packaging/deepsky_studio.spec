@@ -22,6 +22,8 @@ ROOT = Path(SPECPATH).resolve().parent
 
 datas = [
     (str(ROOT / "resources"), "resources"),
+    # 0.6.0：静态站点源码随包，`deepsky site export` 复制到输出目录。
+    (str(ROOT / "site"), "site"),
 ]
 
 hiddenimports = [

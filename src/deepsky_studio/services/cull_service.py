@@ -59,10 +59,11 @@ class CullReport:
 
 
 class CullService:
-    def __init__(self, roots, frame_repo, rollup=None):
+    def __init__(self, roots, frame_repo, rollup=None, session_repo=None):
         self._roots = roots
         self._frames = frame_repo
         self._rollup = rollup
+        self._sessions = session_repo
 
     def run(self, report_path: str | Path, delete_rejected: bool = False,
             yes: bool = False, dry_run: bool = False,
@@ -94,9 +95,10 @@ class CullService:
             else:
                 report.rejected += 1
             # GUI 回填只标判废（mark_accepted=False），通过帧保持导入时的 ACCEPTED。
+            if not preview and row.get("session_id") is not None:
+                touched_sessions.add(int(row["session_id"]))
             if not preview and (mark_accepted or not verdict.accepted):
                 self._frames.set_verdict(int(row["id"]), status, verdict.reason)
-                touched_sessions.add(int(row["session_id"]))
 
             if verdict.accepted or not delete_rejected:
                 emit(progress, "cull", report.matched, total, path_label, status)
@@ -108,7 +110,11 @@ class CullService:
             emit(progress, "cull", report.matched, total, path_label, message)
 
         report.unmatched = max(0, manifest.count - report.matched)
+        note = (f"外部筛片：{manifest.source}（清单 {manifest.count} 帧，"
+                f"判废 {manifest.rejected_count} 帧）")
         for session_id in sorted(touched_sessions):
+            if not preview and self._sessions is not None:
+                self._sessions.set_notes(session_id, note)
             if self._rollup is not None:
                 self._rollup(session_id)
         if report.deleted and journal is not None:

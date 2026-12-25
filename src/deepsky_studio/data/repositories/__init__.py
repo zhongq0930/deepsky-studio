@@ -548,6 +548,11 @@ class SessionRepo:
     def get(self, session_id: int):
         return self._db.conn.execute("SELECT * FROM session WHERE id=?", (session_id,)).fetchone()
 
+    def set_notes(self, session_id: int, notes: str | None) -> None:
+        """0.6.0：筛片回填后记录筛片来源，站点据此判断“已筛/待筛”。"""
+        with self._db.transaction() as conn:
+            conn.execute("UPDATE session SET notes=? WHERE id=?", (notes, session_id))
+
     def update_window(self, session_id: int, date_start, date_end) -> None:
         """0.5.2：流式入库时按帧补齐 session 的起止时间（取更宽的时间窗）。"""
         with self._db.transaction() as conn:
@@ -626,6 +631,37 @@ class SessionRepo:
             (target_id,),
         ).fetchone()
         return float(row["s"])
+
+    def site_rows(self) -> list[dict]:
+        """0.6.0 站点导出：一次分组查询拿到 session + 目标名 + 帧级计数。
+
+        gain/binning 取该 session 帧里第一个非空值（session 自身字段多为空）。
+        """
+        rows = self._db.conn.execute(
+            """SELECT s.id, s.target_id, s.device_profile_id, s.night_date,
+                      s.filter, s.sub_exposure_s, s.gain,
+                      s.date_start, s.date_end, s.effective_exposure_h, s.notes,
+                      s.source_dir, s.plan_slot_id,
+                      t.designation, t.common_name,
+                      COUNT(f.id) AS frames,
+                      SUM(CASE WHEN f.qc_status='ACCEPTED'
+                                AND COALESCE(f.storage_state,'VAULT')<>'DELETED'
+                               THEN 1 ELSE 0 END) AS accepted,
+                      SUM(CASE WHEN f.qc_status IN ('EXTERNAL_REJECTED','REJECTED')
+                               THEN 1 ELSE 0 END) AS rejected,
+                      (SELECT f2.gain FROM frame f2
+                        WHERE f2.session_id=s.id AND f2.gain IS NOT NULL
+                        ORDER BY f2.id LIMIT 1) AS frame_gain,
+                      (SELECT f2.binning FROM frame f2
+                        WHERE f2.session_id=s.id AND f2.binning IS NOT NULL
+                        ORDER BY f2.id LIMIT 1) AS frame_binning
+               FROM session s
+               LEFT JOIN target t ON t.id=s.target_id
+               LEFT JOIN frame f ON f.session_id=s.id
+               GROUP BY s.id
+               ORDER BY COALESCE(s.night_date,''), s.id"""
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 class FrameRepo:
@@ -954,4 +990,15 @@ class ArtifactRepo:
                  int(trigger_reshoot), float(deficit_min), _utcnow(), notes),
             )
             return int(cur.lastrowid)
+
+    def list_acceptances(self, target_id: int | None = None) -> list[dict]:
+        """验收记录（站点导出用：成品 → 最近一次验收结论）。"""
+        sql = """SELECT a.*, t.designation FROM acceptance a
+                 LEFT JOIN target t ON t.id=a.target_id"""
+        params: list = []
+        if target_id is not None:
+            sql += " WHERE a.target_id=?"
+            params.append(target_id)
+        sql += " ORDER BY a.id"
+        return [dict(r) for r in self._db.conn.execute(sql, params).fetchall()]
 
