@@ -2,7 +2,7 @@
 
 深空摄影素材管理与巡星计划一体化工具（Python 3.11+，SQLite，本地离线优先）。
 
-- 唯一入口：`deepsky`（素材落位 / 库路径体检 / WBPP 批次 / 马赛克 / 计划 / 导入 / 补拍 / 成品验收 / 静态站点导出）
+- 唯一入口：`deepsky`（素材落位 / 库路径体检 / WBPP 批次 / 马赛克 / 计划 / 导入 / 补拍 / 成品验收 / 静态站点导出 / 网盘入库）
 - 管理界面：Trae 部署的纯静态站点（`deepsky site export` 生成，见下文）
 - GUI：`src/deepsky_studio/gui/` 仅作**源码内遗留**，不随发布物提供、不安装为命令
 
@@ -11,13 +11,19 @@
 ```bash
 uv venv .venv --python 3.13
 uv pip install -e ".[dev,imaging]"        # 开发（含测试与 FITS 读取）
+uv pip install -e ".[cloud]"              # 可选：网盘命令（requests）
 
 deepsky verify --data-root ./data          # 建库 + 检查随包资源
 deepsky path check                         # 库路径体检（vault 缺失直接失败，不自动新建）
 deepsky path rebase --old D:\old --new E:\new          # 根目录搬迁（dry-run）
 deepsky path rebase --old D:\old --new E:\new --yes    # 确认写库 + JSONL 日志
 deepsky path undo --journal data/logs/path-rebase-*.jsonl
+deepsky cloud baidu seestar-ingest         # 转存目录 → /seestar/待下载/<型号> 并登记状态
+deepsky cloud baidu staging-match --download-dir ~/Downloads   # 本地下载匹配后移到已下载
+deepsky cloud baidu staging-refresh        # 手动搬动网盘文件后对账状态库
 deepsky organize --dir D:\Seestar --yes    # 只在 vault 内落位（先 dry-run 看计划）
+deepsky screen export                      # 导出筛片清单（screen_input / screen_groups）
+deepsky pi-subframe --all --run            # 以 screen_groups.csv 或 vault 组目录批量筛片
 deepsky cull --report subframe.csv --delete-rejected --yes   # 判废并删除
 deepsky layout migrate --yes               # 旧布局 → 目标/机身/夜/组/
 deepsky pi --run [--output DIR]            # WBPP 批次（可选，默认输出到 vault）
@@ -26,6 +32,34 @@ deepsky site export --out dist/site        # 生成静态站点（管理界面�
 ```
 
 `deepsky` 不带参数只打印帮助；核心命令不 import Qt，也不要求安装 PySide6。
+未安装 `cloud` 组时，`deepsky cloud` 会提示安装命令并返回 2，其余命令不受影响。
+
+## 网盘入库链路（0.7.0）
+
+合并 pan-cleaner 后，网盘工具收进 `deepsky cloud <网盘> <命令>`（需可选依赖组 `cloud`）。
+网盘的下载与最终同步仍由人用客户端完成，工具负责归类、对账与衔接：
+
+```bash
+# 1) 人工把分享素材转存到 /seestar/<目录名带且只带一个型号>
+deepsky cloud baidu seestar-ingest        # 2) 按型号合并到 /seestar/待下载/<型号>，登记 staging.db
+# 3) 用网盘客户端下载「待下载」目录到本地
+deepsky cloud baidu staging-match --download-dir D:\Downloads
+# 4) 本地文件与云端 size+md5 匹配后，云端文件移到 /seestar/已下载
+deepsky organize --dir D:\Downloads --yes                    # 5) 整理到 vault
+deepsky import --dir <vault>/targets --device seestar-s50    # 写库
+deepsky screen export                                        # 6) 导出筛片清单
+deepsky pi-subframe --all --run           # 7) 或交给 PI SubframeSelector / AstroStack
+deepsky site ingest --screening 结果.csv  # 8) 只标记判废，不删除判废帧
+# 9) 人工用网盘客户端同步
+```
+
+- 网盘目录约定：`/seestar/待下载/{S50P,S30P}`、`/seestar/已下载/{S50P,S30P}`、
+  `/seestar/_dedupe_trash`；「待下载」「已下载」的型号子目录需先在网盘客户端建好。
+- 手动在网盘里搬动文件后执行 `deepsky cloud baidu staging-refresh` 对账；
+  `staging-status` 只读，`staging-confirm` 会删除云端「已下载」副本（链路不需要）。
+- 网盘数据在 `<数据根>/cloud/<网盘>/`（`index.db`、`staging.db`、计划 CSV、`.env`）。
+- `deepsky cloud baidu init/auth/scan/plan/apply/merge-*` 与 pan-cleaner 参数一致；
+  `deepsky cloud local ...` 复用本地磁盘去重。
 
 ## 静态站点（0.6.0 起，唯一管理界面；0.6.1 收口入口）
 
@@ -84,11 +118,13 @@ python -m deepsky_studio.gui --data-root ./data
   targets/<目标>/sessions/<夜>_<机身>/   旧布局，只读兼容；layout migrate 迁移
   targets/<目标>/stacks/                该目标的 PI master（archive 归档）
   targets/screen/                       筛片输入/结果 CSV
+                                        （screen_input.csv / screen_groups.csv / screen_result.csv）
   finals/                               成品
   deliver/pi/                           WBPP 账本与批次输出（可选高级入口，--output 可改）
   logs/
 
 <data_root>/library.db        索引库与元数据（plans/profiles/rules/logs）
+<data_root>/cloud/<网盘>/      网盘索引/状态库/计划 CSV（0.7.0，如 baidu/、local/）
 ```
 
 组目录名缺失值归一：滤镜 `UNKNOWN`、gain `0`、binning `1`（不再出现 `NA` 或 `<夜>_<机身>`）。
@@ -117,7 +153,7 @@ PI 筛片参数全部在 `resources/pi/subframe_defaults.yaml`，PJSR API 与 PI
 - [静态站点：部署 / CSV 契约 / 隐私边界](docs/site.md)
 - [离线星历说明](resources/ephemeris/README.md)
 
-当前版本 **0.6.1**。
+当前版本 **0.7.0**。
 
 ## 开发
 

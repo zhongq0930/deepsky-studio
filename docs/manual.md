@@ -65,6 +65,53 @@ deepsky path undo --journal data/logs/path-rebase-*.jsonl  # 回滚
 源码内 GUI 的「素材整理」「配置」页都有「迁移旧目录…」按钮（先预览再确认）和「撤销迁移」；
 「配置」页另有「清理 workspace…」，删除前会提示「已删除不可恢复」，并显示进度、可取消。
 
+## 二·六、网盘转存与下载（0.7.0）
+
+网盘工具从 pan-cleaner 合并进来，统一走 `deepsky cloud <网盘> <命令>`；
+需要可选依赖组 `cloud`：
+
+```bash
+uv pip install -e ".[cloud]"                 # 只装网盘命令需要的 requests
+deepsky cloud                                 # 列可用网盘（未装依赖时给出安装提示）
+deepsky cloud baidu -h                        # 某个网盘的全部子命令
+```
+
+网盘数据（索引、状态库、计划 CSV、`.env`）都在 `<数据根>/cloud/<网盘>/`，
+不再使用 pan-cleaner 旧项目的 `data/` 与根目录 `.env`。
+`--data-root` / `--vault-root` 等全局参数要写在 `cloud` 之前，例如
+`deepsky --data-root D:\ds cloud baidu staging-status`。
+
+### 链路命令
+
+```bash
+# 1) 人工转存到 /seestar/<目录名带且只带一个型号 S50P 或 S30P>
+deepsky cloud baidu seestar-ingest             # 2) 按型号合并到 /seestar/待下载/<型号>
+deepsky cloud baidu staging-status             # 查看待下载/已下载数量
+# 3) 人工用网盘客户端下载「待下载」到本地
+deepsky cloud baidu staging-match --download-dir D:\Downloads   # 4) 匹配后移到「已下载」
+deepsky cloud baidu staging-refresh            # 手动搬动云端文件后对账（只读云端、只写状态库）
+deepsky organize --dir D:\Downloads             # 5) 整理入库（先 dry-run，再 --yes）
+deepsky import --dir <vault>/targets --device seestar-s50   # 写库后才能导出筛片清单
+deepsky screen export                          # 6) 导出筛片清单
+# 7) PI SubframeSelector / AstroStack 筛片
+deepsky site ingest --screening 筛片结果.csv    # 8) 只标记判废，不删判废帧
+```
+
+- `/seestar` 下的一级目录按名字识别型号：没有型号或同时出现 S50P、S30P 的目录会跳过；
+  `待下载`、`已下载`、`_dedupe_trash` 不参与识别。
+- `organize` 的移动模式只搬文件、不写库；筛片清单按 `library.db` 生成，
+  所以整理后要再跑一次 `deepsky import --dir <vault>/targets --device ...`；
+  也可以对已在 vault 内的目录用 `organize --dir <vault>/targets --in-place --yes`。
+- `seestar-ingest` 的 `--target` 缺省 `/seestar`（`--root` 仍兼容）；
+  落点不存在且接口无法创建时，会提示先在网盘客户端建好
+  `/seestar/待下载/{S50P,S30P}` 与 `/seestar/已下载/{S50P,S30P}`。
+- 合并完成后自动把文件登记进 `staging.db`（状态「待下载」），`staging-status`
+  的数量与云端一致；之后手动搬动文件，跑一次 `staging-refresh` 就能同步状态。
+- `staging-match` 只按 size+md5 匹配后把云端文件移到「已下载」；
+  `staging-confirm` 会删除云端「已下载」副本，链路里不需要，确认本地备份后再用。
+- `staging-init` 是 pan-cleaner 的初始化语义（首次会把状态目录之外的文件移入「已下载」），
+  新链路不需要跑；若要对 `/seestar` 执行，务必先加 `--dry-run` 看清单。
+
 ## 三、分组（可选高级入口）
 
 `group` 已从主链路移出（源码内 GUI 主页面同步收敛）：整理后的 `targets/<目标>/<机身>/<夜>/<组>/`
@@ -196,13 +243,21 @@ python -m deepsky_studio.gui --data-root ./data
 2. **筛片**
    - 「导出筛片清单」写 `vault/targets/screen/screen_input.csv`，列为
      路径/目标/夜/机身/滤镜/曝光（已删除帧自动跳过）；
-   - 在 PixInsight SubframeSelector 或 AstroStack 里筛片，得到结果 CSV；
+   - CLI 的 `deepsky screen export` 按 `library.db` 的未删除帧导出，列为
+     `file,target,night,device,filter,exposure_s,gain,binning,size_bytes,group,group_dir`，
+     同时写 `screen_groups.csv`（`group,group_dir,frames,target,device,night,filter,exposure_s,gain,binning`），
+     供 `pi-subframe --all` 使用；`--out DIR` 可改输出目录；
+   - 在 PixInsight SubframeSelector 或 AstroStack 里筛片，得到结果 CSV
+     （至少含 `file` 与 `Approved`，1=保留、0=判废；可选 `Weight/FWHM/Eccentricity/reject_reason`）；
    - 选择结果 CSV（工具下拉只用于提示），点「回填结果 CSV」：
      只把判废帧标 `EXTERNAL_REJECTED`，通过帧保持 `ACCEPTED`，进度/缺口立即更新；
      结果归档为 `screen/screen_result.csv`；
    - 勾选「回填时删除判废帧」会先预演数量，再弹确认框（文案明确「已删除不可恢复」）；
      确认后删文件并标 `DELETED`，执行中可取消，取消后报告已删除数量。
-   - 批量筛片（`pi-subframe --all`）已移到「高级」页，可选、非主链路。
+   - 批量筛片 `pi-subframe --all` 的输入优先级：`--groups-csv` →
+     `vault/targets/screen/screen_groups.csv` → vault 组目录
+     `targets/<目标>/<机身>/<夜>/<组>/` → 旧 `deliver/grouped` manifest（兼容）；
+     默认只生成脚本，`--run` 才调用 PixInsight。
 
 3. **计划 / 进度**
    - 计划页：预览（dry-run）、应用到计划、导出 CSV/JSON/PNG；

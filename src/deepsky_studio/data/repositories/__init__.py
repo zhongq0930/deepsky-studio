@@ -782,6 +782,28 @@ class FrameRepo:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def screening_rows(self) -> list[dict]:
+        """筛片清单数据源：库内全部未删除的 LIGHT 帧 + 目标/夜/机身/组维度。
+
+        与 `all_frames` 的区别是补上 session/target 的展示字段，供
+        `deepsky screen export` 生成 screen_input.csv 与 screen_groups.csv。
+        """
+        rows = self._db.conn.execute(
+            """SELECT f.id, f.file_path, f.vault_path, f.workspace_path,
+                      f.storage_state, f.qc_status, f.exposure_s, f.gain, f.binning,
+                      f.filter AS frame_filter,
+                      s.night_date, s.device_profile_id, s.filter AS session_filter,
+                      COALESCE(f.target_id, s.target_id) AS target_id,
+                      t.designation
+               FROM frame f
+               LEFT JOIN session s ON s.id=f.session_id
+               LEFT JOIN target t ON t.id=COALESCE(f.target_id, s.target_id)
+               WHERE f.role='LIGHT'
+                 AND COALESCE(f.storage_state, 'VAULT') <> 'DELETED'
+               ORDER BY f.id"""
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def status_index(self) -> dict[str, tuple[str, str | None]]:
         """路径/文件名 → (筛片状态, 原因)，供 group 只收通过或未筛帧。"""
         index: dict[str, tuple[str, str | None]] = {}

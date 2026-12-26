@@ -70,16 +70,13 @@ def discover_groups(root: str | Path, device: str | None = None) -> list[PiGroup
     return groups
 
 
-def discover_organized_groups(targets_root: str | Path,
-                              device: str | None = None) -> list[PiGroup]:
-    """从整理后的组目录发现批次：targets/<目标>/<机身>/<夜>/<组>/。
-
-    组名解析 `<滤镜>_<曝光>s_g<gain>_b<bin>`；帧数按目录内 FITS 文件数统计。
-    """
+def discover_organized_group_dirs(targets_root: str | Path,
+                                  device: str | None = None) -> list[tuple[Path, PiGroup]]:
+    """从整理后的组目录发现批次，返回 (组目录, 组参数)。"""
     base = Path(targets_root)
     if not base.exists():
         return []
-    groups: list[PiGroup] = []
+    groups: list[tuple[Path, PiGroup]] = []
     for slug_dir in sorted(p for p in base.glob("*/*/*/*") if p.is_dir()):
         match = _SLUG_RE.match(slug_dir.name)
         if match is None:
@@ -94,15 +91,24 @@ def discover_organized_groups(targets_root: str | Path,
                      if p.is_file() and p.suffix.lower() in _FITS_SUFFIXES)
         if frames == 0:
             continue
-        groups.append(PiGroup(
+        groups.append((slug_dir, PiGroup(
             target=target, device=group_device, group=slug_dir.name,
             filter=match.group("filter"),
             binning=int(match.group("bin")),
             gain=float(match.group("gain")),
             exposure_s=float(match.group("exp")),
             frames=frames,
-        ))
+        )))
     return groups
+
+
+def discover_organized_groups(targets_root: str | Path,
+                              device: str | None = None) -> list[PiGroup]:
+    """从整理后的组目录发现批次：targets/<目标>/<机身>/<夜>/<组>/。
+
+    组名解析 `<滤镜>_<曝光>s_g<gain>_b<bin>`；帧数按目录内 FITS 文件数统计。
+    """
+    return [group for _, group in discover_organized_group_dirs(targets_root, device)]
 
 
 @dataclass

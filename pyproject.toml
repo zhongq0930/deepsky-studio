@@ -1,6 +1,6 @@
 [project]
 name = "deepsky-studio"
-version = "0.6.1"
+version = "0.7.0"
 description = "DeepSky Studio — 深空摄影素材管理与巡星计划一体化工具"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -17,6 +17,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# 网盘工具（deepsky cloud）：不安装时其余命令完全不受影响。
+cloud = [
+    "requests>=2.31",
+]
 imaging = [
     "astropy>=6.0",
 ]
