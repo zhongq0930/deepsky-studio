@@ -1,5 +1,10 @@
 from .filter_alias import FilterAliasNormalizer
-from .frame_reader import FrameData, FrameReader, pixel_hash
+from .frame_reader import (
+    FrameData,
+    FrameReader,
+    detect_frame_type,
+    pixel_hash,
+)
 from .header_scan import HeaderScanner, frames_in
 
 __all__ = [
@@ -7,6 +12,7 @@ __all__ = [
     "FrameData",
     "FrameReader",
     "HeaderScanner",
+    "detect_frame_type",
     "frames_in",
     "pixel_hash",
 ]

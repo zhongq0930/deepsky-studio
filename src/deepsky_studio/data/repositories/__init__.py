@@ -650,14 +650,16 @@ class SessionRepo:
                       SUM(CASE WHEN f.qc_status IN ('EXTERNAL_REJECTED','REJECTED')
                                THEN 1 ELSE 0 END) AS rejected,
                       (SELECT f2.gain FROM frame f2
-                        WHERE f2.session_id=s.id AND f2.gain IS NOT NULL
+                        WHERE f2.session_id=s.id AND f2.role='LIGHT'
+                          AND f2.gain IS NOT NULL
                         ORDER BY f2.id LIMIT 1) AS frame_gain,
                       (SELECT f2.binning FROM frame f2
-                        WHERE f2.session_id=s.id AND f2.binning IS NOT NULL
+                        WHERE f2.session_id=s.id AND f2.role='LIGHT'
+                          AND f2.binning IS NOT NULL
                         ORDER BY f2.id LIMIT 1) AS frame_binning
                FROM session s
                LEFT JOIN target t ON t.id=s.target_id
-               LEFT JOIN frame f ON f.session_id=s.id
+               LEFT JOIN frame f ON f.session_id=s.id AND f.role='LIGHT'
                GROUP BY s.id
                ORDER BY COALESCE(s.night_date,''), s.id"""
         ).fetchall()
@@ -715,8 +717,9 @@ class FrameRepo:
     def update_import_meta(self, frame_id: int, target_id: int | None,
                            panel: str | None, vault_path: str | None = None,
                            workspace_path: str | None = None,
-                           storage_state: str | None = None) -> None:
-        """重导入时补齐目标/面板/存储维度（不覆盖已有关联）。"""
+                           storage_state: str | None = None,
+                           role: str | None = None) -> None:
+        """重导入时补齐目标/面板/存储维度与帧类型（不覆盖已有关联）。"""
         with self._db.transaction() as conn:
             conn.execute(
                 """UPDATE frame SET
@@ -724,9 +727,11 @@ class FrameRepo:
                      panel=COALESCE(?, panel),
                      vault_path=COALESCE(?, vault_path),
                      workspace_path=COALESCE(?, workspace_path),
-                     storage_state=COALESCE(?, storage_state)
+                     storage_state=COALESCE(?, storage_state),
+                     role=COALESCE(?, role)
                    WHERE id=?""",
-                (target_id, panel, vault_path, workspace_path, storage_state, frame_id),
+                (target_id, panel, vault_path, workspace_path, storage_state,
+                 role, frame_id),
             )
 
     def list_by_session(self, session_id: int, role: str = "LIGHT"):

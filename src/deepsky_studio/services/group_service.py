@@ -13,6 +13,7 @@
 
 筛选纪律：
 - 默认只收 ACCEPTED 或没有筛片结论的帧（未筛在 manifest 里标注 UNSCREENED）；
+- 叠加成品（frame_type='STACK'）不是单帧，一律不分组，只计入 `excluded.stack`；
 - DELETED 一律不收；判废帧默认不收，`--include-rejected` 才收进 flagged/；
 - 尺寸冲突：同组内尺寸不一致整组拒绝，不写任何文件，只在报告里列出。
 """
@@ -31,6 +32,7 @@ from ..domain.grouping import (
     build_groups,
     summarize,
 )
+from ..domain.model.scan import FRAME_TYPE_STACK
 
 _MANIFEST_COLUMNS = (
     "night", "file", "status", "screening", "reason", "filter", "exposure_s",
@@ -44,7 +46,8 @@ class GroupReport:
     groups: list[dict] = field(default_factory=list)
     conflicts: list[dict] = field(default_factory=list)
     links: dict[str, int] = field(default_factory=lambda: {"hardlink": 0, "copy": 0})
-    excluded: dict[str, int] = field(default_factory=lambda: {"rejected": 0, "deleted": 0})
+    excluded: dict[str, int] = field(
+        default_factory=lambda: {"rejected": 0, "deleted": 0, "stack": 0})
 
     @property
     def ok(self) -> bool:
@@ -59,6 +62,7 @@ class GroupReport:
             "unscreened": sum(g["counts"]["unscreened"] for g in self.groups),
             "excluded_rejected": self.excluded.get("rejected", 0),
             "excluded_deleted": self.excluded.get("deleted", 0),
+            "excluded_stack": self.excluded.get("stack", 0),
         }
 
     def as_dict(self) -> dict:
@@ -85,6 +89,10 @@ class GroupService:
         report = GroupReport(dry_run=dry_run)
         entries: list[GroupFrame] = []
         for frame in frames:
+            if frame.frame_type == FRAME_TYPE_STACK:
+                # 0.7.1：叠加成品不是单帧，不进入分组落盘（只统计在报告里）。
+                report.excluded["stack"] += 1
+                continue
             decision = self._decide(frame, verdict, status_lookup, include_rejected)
             if decision is None:
                 report.excluded["rejected"] += 1

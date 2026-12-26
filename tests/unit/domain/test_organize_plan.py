@@ -4,21 +4,23 @@ from __future__ import annotations
 from pathlib import Path
 
 from deepsky_studio.domain.model import ScannedFrame
+from deepsky_studio.domain.model.scan import FRAME_TYPE_STACK
 from deepsky_studio.domain.organize import (
     build_plan,
     destination_for,
     invert_actions,
     normalize_device,
     safe_component,
+    stack_group_dir,
 )
 
 
 def frame(path: Path, target="M42", night="2026-12-19", device="seestar-s50",
-          size=100, width=1080, height=1920) -> ScannedFrame:
+          size=100, width=1080, height=1920, frame_type="LIGHT") -> ScannedFrame:
     return ScannedFrame(
         path=path, target=target, panel=None, night=night, device=device,
         filter="HA", exposure_s=600.0, gain=100.0, binning=2,
-        width=width, height=height, size_bytes=size,
+        width=width, height=height, size_bytes=size, frame_type=frame_type,
     )
 
 
@@ -102,3 +104,35 @@ def test_safe_component_and_device_normalize():
     assert safe_component('M 42/../x') == "M 42_.._x"
     assert normalize_device(" Seestar S50 ") == "seestar-s50"
     assert normalize_device(None) == "unknown-device"
+
+
+def test_stack_destination_goes_to_target_stacks_not_light_group(tmp_path):
+    """0.7.1 回归：叠加成品不能落单帧组目录（用户反馈的“混在单帧里”）。"""
+    source = tmp_path / "raw" / "Stacked_M42_10.0s.fit"
+    stack = frame(source, frame_type=FRAME_TYPE_STACK)
+
+    dest = destination_for(tmp_path, stack)
+    assert dest == stack_group_dir(tmp_path, "M42", "seestar-s50",
+                                   "HA_600s_g100_b2") / "Stacked_M42_10.0s.fit"
+    assert dest.parent.parent.parent.name == "stacks"
+    assert "2026-12-19" not in dest.parts
+    # 单帧仍走 目标/机身/夜/组
+    light_dest = destination_for(tmp_path, frame(source))
+    assert light_dest.parent == (tmp_path / "targets" / "M42" / "seestar-s50"
+                                 / "2026-12-19" / "HA_600s_g100_b2")
+
+
+def test_plan_counts_stacks_separately(tmp_path):
+    light = tmp_path / "raw" / "Light_M42.fit"
+    stack = tmp_path / "raw" / "Stacked_M42.fit"
+    for path in (light, stack):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 10)
+
+    plan = build_plan([frame(light, size=10),
+                       frame(stack, size=10, frame_type=FRAME_TYPE_STACK)], tmp_path)
+
+    assert plan.total == 2
+    assert plan.counts()["stack"] == 1
+    assert plan.actions[1].frame_type == FRAME_TYPE_STACK
+    assert plan.actions[1].as_dict()["frame_type"] == FRAME_TYPE_STACK

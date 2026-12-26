@@ -8,6 +8,7 @@
 - 默认 dry-run；`--yes` 才移动文件；
 - 组目录名由 FITS 头算出的 滤镜/曝光/gain/bin 决定（缺失值 UNKNOWN/0/1），
   不从旧目录名猜测；非 FITS 文件保持原地并报告；
+- 0.7.1：叠加成品迁到 `目标/stacks/机身/组/`，不混进单帧组目录；
 - 每个文件移动后立即写 JSONL 日志，并按新路径更新 DB 的 frame 路径；
   session 的 source_dir 更新到夜目录；
 - `--undo` 按日志逆序搬回，并把 DB 路径改回旧前缀。
@@ -21,7 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..adapters.files import append_jsonl, read_jsonl
-from ..domain.organize import group_dir, normalize_device, slug_for
+from ..domain.model.scan import FRAME_TYPE_STACK
+from ..domain.organize import group_dir, normalize_device, slug_for, stack_group_dir
 from .progress import is_cancelled
 from .progress import report as emit
 
@@ -39,11 +41,13 @@ class LayoutMove:
     night: str
     group: str = ""
     files: int = 1
+    frame_type: str = "LIGHT"
 
     def as_dict(self) -> dict:
         return {"old": str(self.old), "new": str(self.new), "target": self.target,
                 "device": self.device, "night": self.night,
-                "group": self.group, "files": self.files}
+                "group": self.group, "files": self.files,
+                "frame_type": self.frame_type}
 
 
 @dataclass
@@ -105,20 +109,26 @@ class LayoutService:
                                          "reason": "非 FITS 文件，保持原地"})
                     continue
                 try:
-                    slug = slug_for(self._scanner.scan(path))
+                    frame = self._scanner.scan(path)
                 except Exception as exc:  # noqa: BLE001 - 单帧读不出头就跳过并报告
                     plan.skipped.append({"path": str(path),
                                          "reason": f"读取 FITS 头失败：{exc}"})
                     continue
-                new = group_dir(self._roots.vault_root, target, night, device,
-                                slug) / path.name
+                slug = slug_for(frame)
+                if frame.frame_type == FRAME_TYPE_STACK:
+                    # 0.7.1：叠加成品迁到目标/stacks/机身/组/，不再混进单帧组目录。
+                    base = stack_group_dir(self._roots.vault_root, target, device, slug)
+                else:
+                    base = group_dir(self._roots.vault_root, target, night, device, slug)
+                new = base / path.name
                 if new.exists():
                     plan.conflicts.append({"old": str(path), "new": str(new),
                                            "reason": "目标文件已存在，不覆盖"})
                     continue
                 plan.moves.append(LayoutMove(
                     old=path, new=new, target=target,
-                    device=normalize_device(device), night=night, group=slug))
+                    device=normalize_device(device), night=night, group=slug,
+                    frame_type=frame.frame_type))
         return plan
 
     def apply(self, plan: LayoutPlan, dry_run: bool = True,
@@ -153,10 +163,12 @@ class LayoutService:
             if journal is not None:
                 append_jsonl(journal, move.as_dict())
             self._frames.replace_path_prefix(str(move.old), str(move.new))
-            prefix = (str(move.old.parent), str(move.new.parent.parent))
-            if prefix not in session_prefixes:
-                session_prefixes.add(prefix)
-                self._sessions.replace_source_prefix(prefix[0], prefix[1])
+            if move.frame_type != FRAME_TYPE_STACK:
+                # 叠加件不参加 session 的夜目录前缀改写（它的落点不在夜目录下）。
+                prefix = (str(move.old.parent), str(move.new.parent.parent))
+                if prefix not in session_prefixes:
+                    session_prefixes.add(prefix)
+                    self._sessions.replace_source_prefix(prefix[0], prefix[1])
             report.moved += 1
             report.files += move.files
             report.moves.append(move.as_dict())
@@ -206,17 +218,19 @@ class LayoutService:
                 emit(progress, "layout", processed, total, new, f"失败：{exc}")
                 continue
             self._frames.replace_path_prefix(str(new), str(old))
-            prefix = (str(new.parent.parent), str(old.parent))
-            if prefix not in session_prefixes:
-                session_prefixes.add(prefix)
-                self._sessions.replace_source_prefix(prefix[0], prefix[1])
+            if str(entry.get("frame_type") or "LIGHT") != FRAME_TYPE_STACK:
+                prefix = (str(new.parent.parent), str(old.parent))
+                if prefix not in session_prefixes:
+                    session_prefixes.add(prefix)
+                    self._sessions.replace_source_prefix(prefix[0], prefix[1])
             report.moved += 1
             report.files += int(entry.get("files") or 1)
             report.moves.append({"old": str(new), "new": str(old),
                                  "target": entry.get("target"),
                                  "device": entry.get("device"),
                                  "night": entry.get("night"),
-                                 "group": entry.get("group")})
+                                 "group": entry.get("group"),
+                                 "frame_type": entry.get("frame_type") or "LIGHT"})
             emit(progress, "layout", processed, total, new, "已回滚")
         self._cleanup_empty_dirs()
         emit(progress, "layout", processed, total, "", "回滚完成")
@@ -243,7 +257,7 @@ class LayoutService:
                     night, device = parsed
                     found.append((old, target_dir.name, night, device))
             for device_dir in sorted(p for p in target_dir.iterdir()
-                                     if p.is_dir() and p.name != "sessions"):
+                                     if p.is_dir() and p.name not in ("sessions", "stacks")):
                 if _SLUG_RE.match(device_dir.name):
                     continue
                 for night_dir in sorted(p for p in device_dir.iterdir() if p.is_dir()):

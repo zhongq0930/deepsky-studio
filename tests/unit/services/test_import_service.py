@@ -33,7 +33,7 @@ class ScriptedReader:
             object_name=spec.get("object", "M42"),
             filter=spec.get("filter", "HA"),
             gain=spec.get("gain", 100.0), binning=spec.get("binning", 2),
-            pixel_size_um=2.9,
+            pixel_size_um=2.9, frame_type=spec.get("frame_type", "LIGHT"),
         )
 
 
@@ -235,3 +235,40 @@ def test_unknown_target_created_as_custom_not_inbox(db, tmp_path):
     assert target.designation == "IC 1396"
     assert target.source == "CUSTOM"
     assert target.catalog_id == "custom"
+
+
+def test_stack_frames_do_not_count_as_single_lights(db, tmp_path):
+    """0.7.1 回归：叠加成品按 role='STACK' 入库，不冒充单帧。"""
+    _seed_catalog(db, [("M42", 83.8, -5.4)])
+    _write(tmp_path, "light.fit", "stack.fit")
+    reader = ScriptedReader({
+        "light.fit": {"object": "M42", "frame_type": "LIGHT"},
+        "stack.fit": {"object": "M42", "frame_type": "STACK"},
+    })
+
+    result = _service(db, reader).import_tree(tmp_path, device_id="seestar-s50")
+
+    roles = {Path(f["file_path"]).name: f["role"] for f in _frames(db)}
+    assert roles == {"light.fit": "LIGHT", "stack.fit": "STACK"}
+    assert (result.new_frames, result.stack_frames,
+            result.accepted_frames) == (2, 1, 1)
+    session = SessionRepo(db).list()[0]
+    assert (session["total_frames"], session["accepted_frames"]) == (1, 1)
+    assert session["effective_exposure_h"] == pytest.approx(600.0 / 3600.0)
+    assert [Path(r["file_path"]).name for r in FrameRepo(db).screening_rows()] == ["light.fit"]
+
+
+def test_reindex_corrects_legacy_light_role_for_stacked_name(db, tmp_path):
+    """0.7.0 遗留：叠加件曾按 LIGHT 入库；重导入按文件名证据纠正为 STACK（不读像素）。"""
+    _seed_catalog(db, [("M42", 83.8, -5.4)])
+    _write(tmp_path, "Stacked_M42_600.0s.fit")
+    reader = ScriptedReader({"Stacked_M42_600.0s.fit": {"object": "M42"}})
+    service = _service(db, reader)
+
+    service.import_tree(tmp_path, device_id="seestar-s50")
+    assert _frames(db)[0]["role"] == "LIGHT"
+
+    service.import_tree(tmp_path, device_id="seestar-s50")
+    assert _frames(db)[0]["role"] == "STACK"
+    session = SessionRepo(db).list()[0]
+    assert session["total_frames"] == 0 and session["effective_exposure_h"] == 0

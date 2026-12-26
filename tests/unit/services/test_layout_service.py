@@ -195,3 +195,34 @@ def test_layout_names_contain_no_night_device_combo(env):
     assert "sessions" not in names
     assert all("_" not in name or not name.startswith("2026-") for name in names)
     assert "seestar-s50" in names and "2026-12-19" in names
+
+
+def test_layout_migrate_sends_stack_to_target_stacks(env):
+    """0.7.1 回归：旧目录里的叠加成品迁到 目标/stacks/机身/组/，不混进单帧组目录。"""
+    roots, db = env
+    old = legacy_dir(roots)
+    write_fits(old / "a.fit")
+    stack = old / "Stacked_M42.fit"
+    write_fits(stack)
+    hdul = fits.open(stack, mode="update")
+    hdul[0].header["IMAGETYP"] = "Master Light"
+    hdul[0].header["STACKCNT"] = 30
+    hdul.flush()
+    hdul.close()
+    seed_db(roots, db, with_frame=False)
+
+    service = LayoutService(roots, FrameRepo(db), SessionRepo(db),
+                            scanner=HeaderScanner())
+    plan = service.plan()
+    moves = {move.old.name: move for move in plan.moves}
+    assert moves["Stacked_M42.fit"].new == (
+        roots.targets / "M42" / "stacks" / "seestar-s50" / "HA_600s_g100_b2"
+        / "Stacked_M42.fit")
+    assert moves["a.fit"].new == group_dir(roots) / "a.fit"
+
+    done = service.apply(plan, dry_run=False)
+    assert done.moved == 2
+    assert (roots.targets / "M42" / "stacks" / "seestar-s50"
+            / "HA_600s_g100_b2" / "Stacked_M42.fit").is_file()
+    assert (group_dir(roots) / "a.fit").is_file()
+    assert not (group_dir(roots) / "Stacked_M42.fit").exists()

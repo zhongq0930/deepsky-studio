@@ -5,8 +5,12 @@ import numpy as np
 import pytest
 
 from deepsky_studio.adapters.imaging import FilterAliasNormalizer, FrameReader
-from deepsky_studio.adapters.imaging.frame_reader import extract_header_fields
+from deepsky_studio.adapters.imaging.frame_reader import (
+    detect_frame_type,
+    extract_header_fields,
+)
 from deepsky_studio.app.paths import default_resources
+from deepsky_studio.domain.model.scan import FRAME_TYPE_LIGHT, FRAME_TYPE_STACK
 
 fits = pytest.importorskip("astropy.io.fits")
 
@@ -107,3 +111,40 @@ def test_pixel_hash_matches_legacy_bytes_layout():
     assert pixel_hash(data) == legacy(data)
     assert pixel_hash(np.asfortranarray(data)) == legacy(np.asfortranarray(data))
     assert pixel_hash(data[:, ::2]) == legacy(data[:, ::2])
+
+
+# --- 0.7.1 帧类型识别：叠加成品不得混进单帧 ---
+def test_detect_frame_type_by_imagetyp():
+    assert detect_frame_type({"IMAGETYP": "Master Light"}) == FRAME_TYPE_STACK
+    assert detect_frame_type({"IMAGETYP": "Light"}) == FRAME_TYPE_LIGHT
+    assert detect_frame_type({}) == FRAME_TYPE_LIGHT
+    # 校准帧不在本约定内，仍按原行为当普通帧
+    assert detect_frame_type({"IMAGETYP": "Master Dark"}) == FRAME_TYPE_LIGHT
+
+
+def test_detect_frame_type_by_stack_count_and_filename():
+    assert detect_frame_type({"STACKCNT": 30}) == FRAME_TYPE_STACK
+    assert detect_frame_type({"STACKCNT": 1}) == FRAME_TYPE_LIGHT
+    assert detect_frame_type({"NCOMBINE": "12"}) == FRAME_TYPE_STACK
+    assert detect_frame_type({}, "Stacked_M42_10.0s_LP_20261219-160000.fit") == FRAME_TYPE_STACK
+    assert detect_frame_type({}, "Light_M42_10.0s_LP_20261219-160000_stacked.fit") == FRAME_TYPE_STACK
+    assert detect_frame_type({}, "Light_M42_10.0s_LP_20261219-160000.fit") == FRAME_TYPE_LIGHT
+
+
+def test_detect_frame_type_by_parent_dir():
+    assert detect_frame_type({}, "a.fit", "Stacked") == FRAME_TYPE_STACK
+    assert detect_frame_type({}, "a.fit", "M42") == FRAME_TYPE_LIGHT
+
+
+def test_stack_without_exptime_is_not_counted_as_exposure(tmp_path):
+    """STACKCNT 是叠加帧数，不能当 EXPTIME：登记曝光应为 0 而不是 30。"""
+    path = tmp_path / "Stacked_M42_10.0s_LP_20261219-160000.fit"
+    hdu = fits.PrimaryHDU(data=np.arange(16, dtype=np.int16).reshape(4, 4))
+    hdu.header["OBJECT"] = "M42"
+    hdu.header["IMAGETYP"] = "Master Light"
+    hdu.header["STACKCNT"] = 30
+    hdu.writeto(path, overwrite=True)
+
+    fd = FrameReader(filter_normalizer=_normalizer()).read(path)
+    assert fd.frame_type == FRAME_TYPE_STACK
+    assert fd.exposure_s == 0.0

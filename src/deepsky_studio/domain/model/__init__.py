@@ -20,10 +20,12 @@ from .naming import (
     split_panel,
     target_from_filename,
 )
-from .scan import ScannedFrame
+from .scan import FRAME_TYPE_LIGHT, FRAME_TYPE_STACK, ScannedFrame
 
 __all__ = [
     "DeviceProfile",
+    "FRAME_TYPE_LIGHT",
+    "FRAME_TYPE_STACK",
     "Frame",
     "IdealSource",
     "MountType",

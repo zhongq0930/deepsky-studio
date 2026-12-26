@@ -56,6 +56,21 @@ def test_dry_run_lists_commands_without_writing_ledger(tmp_path):
     assert not Path(report.ledger_paths[0]).exists()
 
 
+def test_stacks_dir_is_not_discovered_as_batch_input(tmp_path):
+    """0.7.1：targets/<目标>/stacks/<机身>/<组>/ 是叠加成品，不能当 WBPP 输入批次。"""
+    from deepsky_studio.services.pi_service import discover_organized_group_dirs
+
+    organized_group(tmp_path)
+    stacks = (tmp_path / "data" / "targets" / "M42" / "stacks" / "seestar-s50"
+              / "HA_600s_g100_b2")
+    stacks.mkdir(parents=True, exist_ok=True)
+    (stacks / "Stacked_M42.fit").write_bytes(b"x")
+
+    found = discover_organized_group_dirs(tmp_path / "data" / "targets")
+    assert [group.device for _, group in found] == ["seestar-s50"]
+    assert discover_organized_group_dirs(tmp_path / "data" / "targets", device="stacks") == []
+
+
 def test_run_marks_done_when_expected_output_exists(tmp_path):
     organized_group(tmp_path)
     expected = output_path(DataRoots.resolve(tmp_path / "data"))

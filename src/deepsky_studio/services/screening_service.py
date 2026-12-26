@@ -15,6 +15,7 @@ from pathlib import Path
 from ..adapters.files import write_text
 from ..adapters.verdict import VerdictManifest
 from ..domain.grouping.keys import group_slug
+from ..domain.model.scan import FRAME_TYPE_STACK
 from ..domain.organize.layout import normalize_device
 
 _COLUMNS = ("file", "target", "night", "device", "filter", "exposure_s",
@@ -46,10 +47,12 @@ class ScreenExport:
     path: str
     rows: int
     skipped_deleted: int = 0
+    skipped_stacks: int = 0
 
     def as_dict(self) -> dict:
         return {"source": self.source, "path": self.path, "rows": self.rows,
-                "skipped_deleted": self.skipped_deleted}
+                "skipped_deleted": self.skipped_deleted,
+                "skipped_stacks": self.skipped_stacks}
 
 
 class ScreeningService:
@@ -69,7 +72,12 @@ class ScreeningService:
         deleted = self._deleted_keys()
         rows: list[dict] = []
         skipped = 0
+        skipped_stacks = 0
         for frame in frames:
+            if frame.frame_type == FRAME_TYPE_STACK:
+                # 0.7.1：叠加成品不能被当成单帧送进 SubframeSelector。
+                skipped_stacks += 1
+                continue
             if deleted and _is_deleted(frame.path, deleted):
                 skipped += 1
                 continue
@@ -88,7 +96,7 @@ class ScreeningService:
         target.parent.mkdir(parents=True, exist_ok=True)
         write_text(target, _csv_text(rows))
         return ScreenExport(source=str(scan_root), path=str(target), rows=len(rows),
-                            skipped_deleted=skipped)
+                            skipped_deleted=skipped, skipped_stacks=skipped_stacks)
 
     def export_library(self, destination: str | Path | None = None) -> ScreenLibraryExport:
         """按库内记录导出 screen_input.csv + screen_groups.csv（0.7.0 CLI 入口）。

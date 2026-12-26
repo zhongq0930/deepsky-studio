@@ -5,6 +5,8 @@
 - 目标名归一：M 16 / M16 → M16；M16_1 → 目标 M16 + 面板 1；IC 1318B 保持独立目标。
 - 外部筛片清单可选：只把判废帧标 EXTERNAL_REJECTED；无清单时全部计为通过并标“未筛”。
 - 有效积分只累计 qc_status='ACCEPTED' 的 LIGHT 帧。
+- 0.7.1：叠加成品按 role='STACK' 入库（不冒充单帧），因此不计入 session 帧数、
+  有效积分、筛片清单与通道进度。
 
 0.5.2 内存修复：
 - 逐帧入库（读一帧写一帧），不再把整批帧记录留在内存里等分组；
@@ -16,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..adapters.imaging.frame_reader import detect_frame_type
 from ..adapters.verdict import VerdictManifest
 from ..app.paths import DataRoots, storage_columns, storage_state_for
 from ..data.repositories import CatalogRepo, ChannelRepo, FrameRepo, SessionRepo, TargetRepo
@@ -27,6 +30,7 @@ from ..domain.model.naming import (
     split_panel,
     target_from_filename,
 )
+from ..domain.model.scan import FRAME_TYPE_STACK
 from .progress import is_cancelled
 from .progress import report as emit
 
@@ -40,6 +44,7 @@ class ImportResult:
     duplicate_frames: int = 0
     accepted_frames: int = 0
     rejected_frames: int = 0
+    stack_frames: int = 0
     created_sessions: int = 0
     reused_sessions: int = 0
     matched_slots: int = 0
@@ -185,7 +190,7 @@ class ImportService:
             vault_path, workspace_path = self._storage_paths(fp)
             frame = Frame(
                 id=None, session_id=session_id, target_id=target_id,
-                panel=panel, role="LIGHT", file_path=str(fp),
+                panel=panel, role=fd.frame_type, file_path=str(fp),
                 content_hash=fd.content_hash, width=fd.width, height=fd.height,
                 exposure_s=fd.exposure_s, date_obs=fd.date_obs,
                 filter=fd.filter, gain=fd.gain, binning=fd.binning,
@@ -202,6 +207,7 @@ class ImportService:
                     self._frames.update_import_meta(
                         duplicate["id"], target_id, panel,
                         vault_path=vault_path, workspace_path=workspace_path,
+                        role=fd.frame_type,
                     )
                     if str(duplicate.get("storage_state") or "") != "DELETED":
                         merged_vault = vault_path or duplicate.get("vault_path")
@@ -215,7 +221,10 @@ class ImportService:
                     touched_sessions.add(int(duplicate["session_id"]))
             else:
                 result.new_frames += 1
-            if accepted:
+            if fd.frame_type == FRAME_TYPE_STACK:
+                # 叠加成品单独计数：不算通过/判废的单帧（0.7.1）。
+                result.stack_frames += 1
+            elif accepted:
                 result.accepted_frames += 1
             else:
                 result.rejected_frames += 1
@@ -330,10 +339,17 @@ class ImportService:
                           result: ImportResult) -> tuple[bool, bool]:
         """已入库路径：不读像素，只刷新存储维度与筛片结论。
 
+        0.7.1：按文件名/目录名证据把 0.7.0 遗留成 role='LIGHT' 的叠加件纠正为
+        `'STACK'`（不读 FITS 头，保持零读盘的重导入路径）。
         返回 (是否通过, 是否属于清单未覆盖帧)。
         """
         result.duplicate_frames += 1
-        verdict = manifest.status_for(Path(row["file_path"])) if manifest else None
+        path = Path(row["file_path"])
+        role = None
+        if (str(row.get("role") or "LIGHT") != FRAME_TYPE_STACK
+                and detect_frame_type({}, path.name, path.parent.name) == FRAME_TYPE_STACK):
+            role = FRAME_TYPE_STACK
+        verdict = manifest.status_for(path) if manifest else None
         accepted, reason, unlisted = True, None, False
         if manifest is not None:
             if verdict is None:
@@ -341,10 +357,10 @@ class ImportService:
             else:
                 accepted = verdict.accepted
                 reason = verdict.reason
-        vault_path, workspace_path = self._storage_paths(Path(row["file_path"]))
+        vault_path, workspace_path = self._storage_paths(path)
         self._frames.update_import_meta(
             int(row["id"]), row.get("target_id"), row.get("panel"),
-            vault_path=vault_path, workspace_path=workspace_path,
+            vault_path=vault_path, workspace_path=workspace_path, role=role,
         )
         if str(row.get("storage_state") or "") != "DELETED":
             merged_vault = vault_path or row.get("vault_path")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 from deepsky_studio.adapters.verdict import VerdictManifest
@@ -48,7 +49,6 @@ def test_group_writes_manifest_approved_and_screen_log(tmp_path):
     assert report.ok and not report.dry_run
     assert report.counts()["groups"] == 1
     assert report.counts()["approved"] == 3
-
     group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_b2"
     manifest = json.loads((group_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["kind"] == "GROUP_MANIFEST"
@@ -122,3 +122,20 @@ def test_dry_run_writes_nothing(tmp_path):
         tmp_path / "src", dry_run=True)
     assert report.dry_run and report.groups
     assert not (roots.grouped / "M42").exists()
+
+
+def test_stack_frames_are_excluded_from_grouping(tmp_path):
+    """0.7.1：叠加成品不进单帧分组落盘，只在报告里计数。"""
+    roots = DataRoots.resolve(tmp_path / "data")
+    roots.ensure()
+    paths = make_source(tmp_path, count=2)
+    stack = replace(scanned(paths[1]), frame_type="STACK")
+
+    report = GroupService(FakeScanner([scanned(paths[0]), stack]), roots).run(
+        tmp_path / "src")
+
+    assert report.counts()["approved"] == 1
+    assert report.counts()["excluded_stack"] == 1
+    group_dir = roots.grouped / "M42" / "seestar-s50" / "HA_600s_g100_b2"
+    assert (group_dir / "approved" / paths[0].name).is_file()
+    assert not (group_dir / "approved" / paths[1].name).exists()

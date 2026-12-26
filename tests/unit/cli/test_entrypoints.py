@@ -118,5 +118,5 @@ def test_core_dependencies_do_not_require_requests():
                for dep in data["project"]["optional-dependencies"]["cloud"])
 
 
-def test_version_is_0_7_0():
-    assert __version__ == "0.7.0"
+def test_version_is_0_7_1():
+    assert __version__ == "0.7.1"

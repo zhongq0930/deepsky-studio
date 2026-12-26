@@ -4,6 +4,10 @@
 
     <vault_root>/targets/<目标>/<机身>/<天文夜>/<滤镜>_<曝光>s_g<gain>_b<bin>/<原文件名>
 
+0.7.1：叠加成品（frame_type='STACK'）不落单帧组目录，改落既有 stacks 概念：
+
+    <vault_root>/targets/<目标>/stacks/<机身>/<滤镜>_<曝光>s_g<gain>_b<bin>/<原文件名>
+
 机身与天文夜必须是独立层级，不得拼成 `<夜>_<机身>`。缺失滤镜/gain/bin 归一成
 `UNKNOWN`/`0`/`1`。旧布局 `targets/<目标>/<机身>/<夜>/`（第十期）与
 `targets/<目标>/sessions/<夜>_<机身>/`（第三~九期）仍可读，由
@@ -17,12 +21,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..grouping.keys import group_slug
-from ..model.scan import ScannedFrame
+from ..model.scan import FRAME_TYPE_LIGHT, FRAME_TYPE_STACK, ScannedFrame
 
 _BAD_NAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 UNKNOWN_DEVICE = "unknown-device"
 UNKNOWN_TARGET = "UNKNOWN"
 UNKNOWN_NIGHT = "UNKNOWN_NIGHT"
+STACKS_DIRNAME = "stacks"
 
 
 def safe_component(name: object) -> str:
@@ -52,6 +57,17 @@ def session_dir(root: str | Path, target: str, night: str, device: str) -> Path:
             / safe_component(normalize_device(device)) / safe_component(night))
 
 
+def stack_group_dir(root: str | Path, target: str, device: str, group: str) -> Path:
+    """叠加成品组目录：目标/stacks/机身/组（复用 PI master 的 stacks 约定，不按夜分层）。"""
+    return stack_dir(root, target, device) / safe_component(group)
+
+
+def stack_dir(root: str | Path, target: str, device: str) -> Path:
+    """叠加成品根：目标/stacks/机身（与 archive / pi 的 master 落点一致）。"""
+    return (Path(root) / "targets" / safe_component(target)
+            / STACKS_DIRNAME / safe_component(normalize_device(device)))
+
+
 def legacy_session_dir(root: str | Path, target: str, night: str,
                        device: str) -> Path:
     """旧布局：目标/sessions/夜_机身（只读兼容，迁移时用）。"""
@@ -64,10 +80,14 @@ def slug_for(frame: ScannedFrame) -> str:
 
 
 def destination_for(root: str | Path, frame: ScannedFrame) -> Path:
+    """落位目标：单帧 → 目标/机身/夜/组/；叠加成品 → 目标/stacks/机身/组/。"""
     target = frame.target or UNKNOWN_TARGET
-    night = frame.night or UNKNOWN_NIGHT
     device = normalize_device(frame.device)
-    return group_dir(root, target, night, device, slug_for(frame)) / Path(frame.path).name
+    name = Path(frame.path).name
+    if frame.frame_type == FRAME_TYPE_STACK:
+        return stack_group_dir(root, target, device, slug_for(frame)) / name
+    night = frame.night or UNKNOWN_NIGHT
+    return group_dir(root, target, night, device, slug_for(frame)) / name
 
 
 @dataclass(frozen=True)
@@ -79,6 +99,7 @@ class MoveAction:
     device: str
     group: str = ""
     size_bytes: int = 0
+    frame_type: str = FRAME_TYPE_LIGHT
 
     def as_dict(self) -> dict:
         return {
@@ -89,6 +110,7 @@ class MoveAction:
             "device": self.device,
             "group": self.group,
             "size_bytes": self.size_bytes,
+            "frame_type": self.frame_type,
         }
 
     @classmethod
@@ -99,6 +121,7 @@ class MoveAction:
             device=str(data.get("device") or ""),
             group=str(data.get("group") or ""),
             size_bytes=int(data.get("size_bytes") or 0),
+            frame_type=str(data.get("frame_type") or FRAME_TYPE_LIGHT),
         )
 
 
@@ -121,6 +144,7 @@ class OrganizePlan:
     def counts(self) -> dict:
         return {
             "move": len(self.actions),
+            "stack": sum(1 for a in self.actions if a.frame_type == FRAME_TYPE_STACK),
             "duplicate": len(self.duplicates),
             "conflict": len(self.conflicts),
             "skipped": len(self.skipped),
@@ -153,6 +177,7 @@ def build_plan(frames: list[ScannedFrame], root: str | Path,
             device=normalize_device(frame.device),
             group=slug_for(frame),
             size_bytes=int(frame.size_bytes or 0),
+            frame_type=frame.frame_type,
         )
         if source_root is not None:
             try:
@@ -195,6 +220,6 @@ def invert_actions(entries: list[dict]) -> list[MoveAction]:
         actions.append(MoveAction(
             source=action.destination, destination=action.source,
             target=action.target, night=action.night, device=action.device,
-            size_bytes=action.size_bytes,
+            size_bytes=action.size_bytes, frame_type=action.frame_type,
         ))
     return actions

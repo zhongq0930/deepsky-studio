@@ -331,6 +331,8 @@ def cmd_import(args) -> int:
           f"（{'、'.join(str(x) for x in result.session_ids)}）")
     print(f"目标: {'、'.join(str(x) for x in result.target_ids) or '无'}")
     print(f"通过帧: {result.accepted_frames}  判废帧: {result.rejected_frames}")
+    if result.stack_frames:
+        print(f"叠加成品: {result.stack_frames} 帧（role=STACK，不计入帧数/有效积分）")
     print(f"筛片状态: {mode}")
     print(f"备注: {result.note}")
     return 0
@@ -419,6 +421,9 @@ def cmd_organize(args) -> int:
         counts = plan.counts()
         print(f"计划移动 {counts['move']}；重复 {counts['duplicate']}；"
               f"冲突 {counts['conflict']}；跳过 {counts['skipped']}")
+        if counts.get("stack"):
+            print(f"其中叠加成品 {counts['stack']} 个 → "
+                  f"targets/<目标>/stacks/<机身>/<组>/（不混入单帧组目录）")
         for action in plan.actions:
             print(f"  {action.source}  ->  {action.destination}")
         for action, reason in plan.duplicates:
@@ -435,6 +440,8 @@ def cmd_organize(args) -> int:
     if progress is not None:
         progress.finish()
     print(f"\n已移动 {report.moved} 个文件；日志: {report.journal}")
+    if report.stacks_moved:
+        print(f"其中叠加成品 {report.stacks_moved} 个（落 targets/<目标>/stacks/）")
     if report.conflicts:
         print(f"因目标已占用跳过 {report.conflicts} 个")
     for source_path, error in report.errors:
@@ -480,6 +487,8 @@ def _organize_index(args, roots, scanner, source: Path) -> int:
     print(f"vault: {roots.vault_root}")
     print(f"模式: {mode}  设备: {device}")
     print(f"扫描 {report.scanned} 帧；新入库 {report.new_frames}；重复跳过 {report.duplicate_frames}")
+    if report.stack_frames:
+        print(f"叠加成品 {report.stack_frames} 帧（role=STACK，不计入帧数/有效积分）")
     print(f"session: {'、'.join(str(x) for x in report.session_ids) or '无'}")
     print(f"目标: {'、'.join(str(x) for x in report.target_ids) or '无'}")
     print(f"备注: {report.note}")

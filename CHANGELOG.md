@@ -13,6 +13,7 @@
 | 0.4.1 | 第十一期：真实进度条 | `45d0089` |
 | 0.5.0 | 第十二期：主链路收敛 | `9e5d577`（提交信息已 amend 为 `release: 0.5.0`） |
 | 0.7.0 | 云盘入库链路（M1/M2/M4） | 本次提交 |
+| 0.7.1 | 修复：整理时叠加成品混在单帧里 | 本次提交 |
 
 ## 0.7.0 (2026-12-26)
 
@@ -81,6 +82,46 @@
 - 新增云盘迁移、`deepsky cloud` 数据根与缺依赖提示、`staging-refresh` 手动搬动对账、
   `seestar-ingest` 落点与状态登记、`screen export` 列契约/删除帧过滤、`pi-subframe --all`
   的 CSV/vault/旧 manifest 三种输入；全量 `pytest`：284 passed（未装 PySide6 时 GUI 目录跳过）。
+
+## 0.7.1 (2026-12-26)
+
+### 修复（整理时叠加成品混在单帧里）
+
+用户反馈：「你是不是整理的时候，没有把叠加后的文件分开。混在单帧里了」。
+核实属实：`organize` 只读目标/夜/机身/滤镜/曝光/gain/bin，**完全不识别帧类型**
+（`IMAGETYP` 从未被读取），叠加成品因此和单帧落进同一个
+`targets/<目标>/<机身>/<夜>/<组>/`；入库也一律写 `role='LIGHT'`，把叠加件算成单帧
+计入 session 帧数、有效积分与筛片清单。
+
+- 新增帧类型识别 `adapters/imaging.detect_frame_type`（纯函数）：FITS 头
+  `IMAGETYP`（`MASTER LIGHT` / `STACK`）→ 叠加帧数 `STACKCNT`/`NCOMBINE`/`NSTACK` > 1 →
+  文件名 `Stacked_*` / `*_stacked` → 所在目录名 `stacked|stack|stacks`。
+  `ScannedFrame` / `FrameData` 新增 `frame_type`（`LIGHT` / `STACK`，默认 `LIGHT`）。
+- 落位分离：叠加成品落 `targets/<目标>/stacks/<机身>/<组>/<原文件名>`（复用既有
+  stacks 概念，与 `pi` / `archive` 的 master 同根）；单帧仍是
+  `targets/<目标>/<机身>/<天文夜>/<组>/`，约定不变。dry-run 单独打印「其中叠加成品 N 个」，
+  JSONL 日志与 `--undo` 都带上 `frame_type`。
+- 入库分离：叠加成品写 `frame.role='STACK'`；session 帧数/有效积分、筛片清单
+  （`screen export`、`screen_input.csv`）、通道进度、`site export` 会话帧数、`archive`/`cull`
+  都只认 `role='LIGHT'`。同哈希重复入库时按头纠正 role。
+- `layout migrate` 同样把旧目录里的叠加件迁到 `targets/<目标>/stacks/<机身>/<组>/`，
+  且不改写 session 的夜目录前缀。
+- `group` 不再把叠加成品当单帧分组（只计入 `excluded.stack`）；`pi` 的组目录发现
+  跳过 `targets/<目标>/stacks/...`，避免把叠加件当 WBPP 输入批次。
+- 修正曝光回退：`STACKCNT` 是叠加帧数，不再当作 `EXPTIME`；缺 `EXPTIME` 的叠加件
+  登记为 0s，与整理时的分组保持一致。
+- 已整理数据：文件层面重跑一次 `deepsky organize --dir <vault>/targets`（先 dry-run，
+  再 `--yes`）即可把叠加件挪走，单帧原地不动；库层面再入库一次即可纠正 role。
+  详见 `docs/manual.md`「二、整理素材」。无需重跑 `layout migrate`。
+- 版本升到 `0.7.1`（SemVer，patch：只修行为，命令与参数不变）。
+
+### 测试
+
+- 新增回归：帧类型识别（头/帧数/文件名/目录）、叠加件落位与 undo、`layout migrate`
+  叠加件路由、入库 role 与 session 统计、筛片清单跳过叠加件、`group` 排除、
+  `pi` 组目录发现跳过 `stacks`、站点会话帧数只算单帧。
+- 全量 `pytest`：300 passed（`tests/unit/gui` 在本 Linux 沙箱因缺 `libEGL.so.1`
+  无法收集，改动前后一致，不影响非 GUI 用例）。
 
 ## 0.6.1 (2026-12-26)
 

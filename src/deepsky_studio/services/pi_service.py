@@ -85,6 +85,9 @@ def discover_organized_group_dirs(targets_root: str | Path,
         if len(parts) != 4:
             continue
         target, group_device = parts[0], parts[1]
+        if group_device == "stacks":
+            # 0.7.1：targets/<目标>/stacks/<机身>/<组>/ 是叠加成品，不是待叠加的单帧批次。
+            continue
         if device and group_device != device:
             continue
         frames = sum(1 for p in slug_dir.iterdir()

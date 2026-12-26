@@ -113,10 +113,10 @@ python -m deepsky_studio.gui --data-root ./data
 
 ```
 <vault_root>/                 唯一长期素材根（主链路只依赖它）
-  targets/<目标>/<机身>/<天文夜>/<滤镜>_<曝光>s_g<gain>_b<bin>/   整理后的组目录
+  targets/<目标>/<机身>/<天文夜>/<滤镜>_<曝光>s_g<gain>_b<bin>/   整理后的单帧组目录
   targets/<目标>/<机身>/<天文夜>/        0.4.0 布局（组目录父层，仍可读）
   targets/<目标>/sessions/<夜>_<机身>/   旧布局，只读兼容；layout migrate 迁移
-  targets/<目标>/stacks/                该目标的 PI master（archive 归档）
+  targets/<目标>/stacks/<机身>/<组>/    叠加成品（整理落位）与 PI master（archive 归档）
   targets/screen/                       筛片输入/结果 CSV
                                         （screen_input.csv / screen_groups.csv / screen_result.csv）
   finals/                               成品
@@ -129,9 +129,15 @@ python -m deepsky_studio.gui --data-root ./data
 
 组目录名缺失值归一：滤镜 `UNKNOWN`、gain `0`、binning `1`（不再出现 `NA` 或 `<夜>_<机身>`）。
 
+叠加成品与单帧分开（0.7.1）：帧类型由 FITS 头 `IMAGETYP`/`STACKCNT`、文件名
+`Stacked_*` / `*_stacked`、所在目录名 `stacked|stack|stacks` 判定。判定为叠加成品的帧
+落 `targets/<目标>/stacks/<机身>/<组>/`，不进单帧的 `<天文夜>/<组>/`；入库时
+`frame.role='STACK'`，因此不计入 session 帧数、有效积分、筛片清单与通道进度。
+
 旧布局迁移：`deepsky layout migrate`（默认 dry-run，`--yes` 执行，
 `--undo logs/layout-*.jsonl` 回滚），把 `sessions/<夜>_<机身>/` 与 0.4.0
-`<目标>/<机身>/<夜>/` 里的帧按 FITS 头迁到 `<夜>/<组>/`；非 FITS 文件保持原地并报告。
+`<目标>/<机身>/<夜>/` 里的帧按 FITS 头迁到 `<夜>/<组>/`（叠加成品迁到
+`<目标>/stacks/<机身>/<组>/`）；非 FITS 文件保持原地并报告。
 源码内 GUI 的素材整理/配置页也有「迁移旧目录…」入口（发布物不提供）。
 
 `workspace` 从主链路移除（旧配置可忽略）：源码内 GUI 只保存 vault，`workspace_root` 与 vault 同根。
@@ -153,7 +159,7 @@ PI 筛片参数全部在 `resources/pi/subframe_defaults.yaml`，PJSR API 与 PI
 - [静态站点：部署 / CSV 契约 / 隐私边界](docs/site.md)
 - [离线星历说明](resources/ephemeris/README.md)
 
-当前版本 **0.7.0**。
+当前版本 **0.7.1**。
 
 ## 开发
 

@@ -1,4 +1,5 @@
 from .layout import (
+    STACKS_DIRNAME,
     UNKNOWN_DEVICE,
     UNKNOWN_NIGHT,
     UNKNOWN_TARGET,
@@ -13,9 +14,12 @@ from .layout import (
     safe_component,
     session_dir,
     slug_for,
+    stack_dir,
+    stack_group_dir,
 )
 
 __all__ = [
+    "STACKS_DIRNAME",
     "UNKNOWN_DEVICE",
     "UNKNOWN_NIGHT",
     "UNKNOWN_TARGET",
@@ -30,4 +34,6 @@ __all__ = [
     "safe_component",
     "session_dir",
     "slug_for",
+    "stack_dir",
+    "stack_group_dir",
 ]

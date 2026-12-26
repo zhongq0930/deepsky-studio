@@ -279,6 +279,7 @@ class GuiFacade:
             "duplicate": result.duplicate_frames,
             "accepted": result.accepted_frames,
             "rejected": result.rejected_frames,
+            "stacks": result.stack_frames,
             "sessions": result.session_ids,
             "targets": result.target_ids,
             "matched_slots": result.matched_slots,

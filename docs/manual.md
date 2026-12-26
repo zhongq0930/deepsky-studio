@@ -34,8 +34,24 @@ deepsky organize --undo data/logs/organize-20261222-181500.jsonl
 目录名里不会再出现 `<夜>_<机身>`。同名不同尺寸不会覆盖，列在「冲突」里。
 主链路只有两个根：源目录（每次整理时指定）+ vault。
 
+叠加成品（0.7.1）：帧类型按 FITS 头 `IMAGETYP`（含 `MASTER LIGHT` / `STACK`）、
+叠加帧数 `STACKCNT`/`NCOMBINE`/`NSTACK`、文件名 `Stacked_*` 或 `*_stacked`、
+所在目录名 `stacked`/`stack`/`stacks` 判定。判定为叠加成品的帧**不落单帧组目录**，而是
+`targets/<目标>/stacks/<机身>/<滤镜>_<曝光>s_g<gain>_b<bin>/<原文件名>`
+（与 `pi` / `archive` 的 master 落点同一约定）。dry-run 会单独打印「其中叠加成品 N 个」。
+
+- 之前已经整理过、叠加件和单帧混在 `<夜>/<组>/` 里的数据：直接再跑一次
+  `deepsky organize --dir <vault>/targets` 看计划，确认后加 `--yes`；它只按 FITS 头
+  把叠加件挪到 `targets/<目标>/stacks/`，单帧原地不动（路径不变的文件会显示「已在目标位置」并跳过）。
+- 库里的记录：重新入库一次（`deepsky import --dir <vault>/targets --device <机身>` 或
+  `deepsky organize --dir <vault>/targets --in-place --yes`）。移动过的文件会按新路径重新读头，
+  同哈希记录会被纠正成 `role='STACK'`，不再计入 session 帧数、有效积分与筛片清单。
+- 不需要重跑 `deepsky layout migrate`；旧布局里的叠加件在迁移时已按同一规则分开。
+
+
 旧布局 `targets/<目标>/sessions/<夜>_<机身>/` 与 0.4.0 布局
-`targets/<目标>/<机身>/<夜>/` 都仍可读；迁移会把其中的帧按 FITS 头搬进新的组目录：
+`targets/<目标>/<机身>/<夜>/` 都仍可读；迁移会把其中的帧按 FITS 头搬进新的组目录
+（叠加成品按 0.7.1 规则搬进 `targets/<目标>/stacks/<机身>/<组>/`）：
 
 ```bash
 deepsky layout migrate                 # dry-run：列出 文件 → 夜/组 的目标与数量

@@ -66,7 +66,10 @@ screen_input.csv + screen_groups.csv ──► PI/AstroStack ──► 筛片结
 
 ## 产物结构
 
-- 落位：`targets/<目标>/<机身>/<天文夜>/<原文件名>`（旧 `sessions/<夜>_<机身>/` 只读兼容）
+- 落位（单帧）：`targets/<目标>/<机身>/<天文夜>/<组>/<原文件名>`
+  （旧 `sessions/<夜>_<机身>/` 只读兼容）
+- 叠加成品（0.7.1）：`targets/<目标>/stacks/<机身>/<组>/<原文件名>`，与 PI master 同根；
+  入库 `frame.role='STACK'`，不计入 session 帧数 / 有效积分 / 筛片清单 / 通道进度
 - 分组：`deliver/grouped/<目标>/<机身>/<滤镜>_<曝光>s_g<gain>_b<bin>/`
   （`manifest.json`、`approved/`、`flagged/`、`screen.log`；硬链接优先，复制兜底）
 - 筛片：`targets/screen/{screen_input.csv,screen_groups.csv,screen_result.csv}`
@@ -84,3 +87,6 @@ screen_input.csv + screen_groups.csv ──► PI/AstroStack ──► 筛片结
 6. 时刻内部一律 UTC，展示层转本地时区；天文夜以当地中午为界。
 7. 网盘状态库只由 `staging-*` 写；`staging-refresh` 只读云端、只写本地库，
    不移动/删除网盘文件；删云端副本必须显式 `staging-confirm`。
+8. 帧类型（单帧 / 叠加成品）只在 `adapters/imaging.detect_frame_type` 判定，
+   `domain`/`services` 只读 `ScannedFrame.frame_type`；叠加成品不得进入单帧组目录、
+   筛片清单与 WBPP 批次发现。

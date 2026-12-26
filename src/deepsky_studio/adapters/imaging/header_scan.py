@@ -15,7 +15,7 @@ from ...domain.model import (
     target_from_filename,
 )
 from ...domain.organize import UNKNOWN_DEVICE, normalize_device
-from .frame_reader import extract_header_fields, normalize_filter_value
+from .frame_reader import detect_frame_type, extract_header_fields, normalize_filter_value
 
 _FITS_SUFFIXES = {".fit", ".fits", ".fts"}
 _DEVICE_KEYS = ("INSTRUME", "TELESCOP", "CAMERA", "DEVICE")
@@ -102,6 +102,7 @@ class HeaderScanner:
             size_bytes=target_path.stat().st_size,
             date_obs=str(header.get("DATE-OBS") or "") or None,
             object_name=object_name or None,
+            frame_type=detect_frame_type(header, file_name, target_path.parent.name),
         )
 
     def scan_tree(self, root: str | Path, recursive: bool = True) -> list[ScannedFrame]:

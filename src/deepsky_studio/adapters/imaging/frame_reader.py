@@ -12,17 +12,64 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from ...domain.model.scan import FRAME_TYPE_LIGHT, FRAME_TYPE_STACK
+
 UNKNOWN_FILTER = "UNKNOWN"
 
-_EXPOSURE_KEYS = ("EXPTIME", "EXPOSURE", "EXPTIME_S", "STACKCNT")
+# 0.7.1：STACKCNT 是叠加帧数，不是曝光时间，不再作为 EXPTIME 兜底
+# （否则叠加件会被算成 30s 单帧，整理与入库的曝光还不一致）。
+_EXPOSURE_KEYS = ("EXPTIME", "EXPOSURE", "EXPTIME_S")
 _GAIN_KEYS = ("GAIN", "EGAIN")
 _BINNING_KEYS = ("BINNING", "XBINNING", "YBINNING")
 _PIXEL_SIZE_KEYS = ("XPIXSZ", "PIXSIZE", "PIXSIZUM")
+
+# 帧类型识别（0.7.1）：头、文件名、所在目录三级证据，任一命中即视为叠加成品。
+_IMAGETYP_STACK_MARKERS = ("STACK", "MASTERLIGHT")
+_STACK_COUNT_KEYS = ("STACKCNT", "NCOMBINE", "NSTACK")
+_STACK_NAME_RE = re.compile(r"(^|[_\-\s])stacked([_\-\s.]|$)", re.IGNORECASE)
+_STACK_DIR_NAMES = {"stacked", "stack", "stacks"}
+
+
+def _normalize_imagetyp(value: object) -> str:
+    return "".join(unicodedata.normalize("NFKC", str(value or "")).split()).upper()
+
+
+def _stack_count(header: dict) -> int:
+    for key in _STACK_COUNT_KEYS:
+        value = header.get(key)
+        if value is None:
+            continue
+        try:
+            if int(float(value)) > 1:
+                return int(float(value))
+        except (TypeError, ValueError):
+            continue
+    return 0
+
+
+def detect_frame_type(header: dict, filename: object = None,
+                      parent_name: object = None) -> str:
+    """判断一帧是单帧（LIGHT）还是叠加成品（STACK）。纯函数，便于无 FITS 环境单测。
+
+    证据顺序：FITS 头 IMAGETYP / 叠加帧数 → 文件名 `Stacked_*`、`*_stacked` →
+    所在目录名 `stacked` / `stack` / `stacks`。校准帧（DARK/FLAT/BIAS）不在本约定内。
+    """
+    imagetyp = _normalize_imagetyp(header.get("IMAGETYP") or header.get("IMAGETYPE"))
+    if any(marker in imagetyp for marker in _IMAGETYP_STACK_MARKERS):
+        return FRAME_TYPE_STACK
+    if _stack_count(header) > 1:
+        return FRAME_TYPE_STACK
+    if filename and _STACK_NAME_RE.search(str(filename)):
+        return FRAME_TYPE_STACK
+    if parent_name and str(parent_name).strip().lower() in _STACK_DIR_NAMES:
+        return FRAME_TYPE_STACK
+    return FRAME_TYPE_LIGHT
 
 
 @dataclass
@@ -47,6 +94,7 @@ class FrameData:
     binning: int | None = None
     pixel_size_um: float | None = None
     header_json: str = field(default="{}")
+    frame_type: str = FRAME_TYPE_LIGHT
 
 
 def pixel_hash(data) -> str:
@@ -169,4 +217,5 @@ class FrameReader:
             binning=fields["binning"],
             pixel_size_um=fields["pixel_size_um"],
             header_json=json.dumps({k: str(v) for k, v in header.items()}, ensure_ascii=False),
+            frame_type=detect_frame_type(header, p.name, p.parent.name),
         )

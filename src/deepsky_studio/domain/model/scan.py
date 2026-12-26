@@ -8,6 +8,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+# 帧类型（0.7.1）：只有「单帧 light」与「叠加成品」需要分开落位。
+# 校准帧（DARK/FLAT/BIAS）暂无 vault 位置约定，仍按原行为处理。
+FRAME_TYPE_LIGHT = "LIGHT"
+FRAME_TYPE_STACK = "STACK"
+
 
 @dataclass(frozen=True)
 class ScannedFrame:
@@ -25,6 +30,11 @@ class ScannedFrame:
     size_bytes: int = 0
     date_obs: str | None = None
     object_name: str | None = None
+    frame_type: str = FRAME_TYPE_LIGHT   # 'LIGHT'（单帧）或 'STACK'（叠加成品）
+
+    @property
+    def is_stack(self) -> bool:
+        return self.frame_type == FRAME_TYPE_STACK
 
     @property
     def dimensions(self) -> tuple[int, int]:
