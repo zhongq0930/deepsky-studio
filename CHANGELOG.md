@@ -12,6 +12,75 @@
 | 0.4.0 | 第十期：设备 / 夜分层 | `e8152ca` |
 | 0.4.1 | 第十一期：真实进度条 | `45d0089` |
 | 0.5.0 | 第十二期：主链路收敛 | `9e5d577`（提交信息已 amend 为 `release: 0.5.0`） |
+| 0.7.0 | 云盘入库链路（M1/M2/M4） | 本次提交 |
+
+## 0.7.0 (2026-12-26)
+
+合并 pan-cleaner，把「转存 → 下载 → 整理 → 筛片 → 回填」收进单一 `deepsky` 命令。
+本版实现文档的 M1、M2、M4；M3（可配置整理布局）按约定暂缓，站点网盘状态不做。
+
+### 新增（M1：合并 pan-cleaner）
+
+- 新增 `deepsky cloud <网盘> <命令> [参数...]`，Provider 从 pan-cleaner 原样迁入
+  `src/deepsky_studio/cloud/providers/`：`baidu` / `local` / `115`（预留），
+  `init`、`auth`、`refresh`、`scan`、`plan`、`apply`、`merge-plan`、`merge-apply`、
+  `staging-*`、`backup-merge`、`seestar-ingest` 参数保持原样。
+- 网盘数据（索引、状态库、计划 CSV、审计日志、`.env`）统一放到
+  `<数据根>/cloud/<网盘>/`，不再使用 pan-cleaner 的项目内 `data/` 与根目录 `.env`。
+- `requests` 移入可选依赖组 `cloud`：`pip install -e ".[cloud]"`。
+  未安装时 `deepsky cloud` 明确提示安装命令并返回 2，其余命令完全不受影响
+  （Provider 按需导入，`deepsky` 启动不 import requests）。
+- `--vs-local` 的本地索引默认指向 `<数据根>/cloud/local/index.db`。
+- 迁移 pan-cleaner 的离线测试到 `tests/unit/cloud/`（不访问真实网盘、不需要 requests）。
+
+### 新增（M2：第 1～4 步打通）
+
+- `seestar-ingest` 落点改为 `/seestar/待下载/{型号}`（原 `/seestar/{型号}`），
+  合并完成后自动对账，把文件登记进 `staging.db`，状态为「待下载」；
+  与第 4 步 `staging-match` 直接衔接。
+- 暂存相关命令的 `--target` 统一缺省 `/seestar`：`staging-init/scan/match/confirm/status/refresh`。
+  `staging-status` 增加 `--all`（查看状态库全部 target）。
+- 新增 `staging-refresh`：以云端目录为准对账状态库，识别手动把文件从「待下载」
+  搬到「已下载」（同 fs_id 或同 size+md5），并报告云端已不存在的记录（保留原状态）。
+  只读云端、只写本地 `staging.db`，不移动/删除网盘文件。
+- `seestar-ingest` 扫描 `/seestar` 一级目录时会跳过「待下载」「已下载」，
+  不再把它们当作无法识别型号的转存目录；`--root` 保留为 `--target` 的兼容别名。
+- 目标目录不存在且接口无法创建时，`seestar-ingest` 明确提示先在网盘客户端创建
+  `/seestar/待下载/{型号}`（对应文档 6.1 的授权限制），不再静默跳过。
+
+### 新增（M4：筛片清单）
+
+- 新增 `deepsky screen export [--out DIR]`：按 `library.db` 的未删除 LIGHT 帧生成
+  `screen_input.csv`（新增 `group`、`group_dir` 两列）与 `screen_groups.csv`
+  （组目录、帧数、目标/机身/夜与滤镜/曝光/gain/binning），默认写
+  `vault/targets/screen/`。清单与库内记录逐条一致，不重读 FITS 头。
+- `pi-subframe --all` 输入优先级：`--groups-csv` → 默认
+  `vault/targets/screen/screen_groups.csv` → vault 组目录
+  `targets/<目标>/<机身>/<夜>/<组>/` → 旧 `deliver/grouped` manifest（兼容）。
+  新增 `--groups-csv`。
+- 批量脚本数据里附带 `frame_paths`；模板优先读 `approved.txt`，没有时直接用清单里的帧路径。
+
+### 变更 / 兼容
+
+- 版本升到 `0.7.0`（SemVer，minor：新增命令与可选依赖，旧命令参数保持兼容）。
+- `staging-init` 仍是 pan-cleaner 语义：首次初始化会把 target 下两个状态目录之外的
+  文件移入「已下载」。新链路不需要跑它；对 `/seestar` 执行前务必先看 `--dry-run`，
+  否则会把尚未归类的转存目录一起移入「已下载」。
+- pan-cleaner 的用户数据不会自动迁移：`.env`、`index.db`、`staging.db` 需要手动
+  从旧项目的 `data/baidu/` 与根目录 `.env` 拷到 `<数据根>/cloud/baidu/`。
+- 筛片回填仍只标记判废（`EXTERNAL_REJECTED`），不删除判废帧；`--delete-rejected`
+  仍要显式开启。
+- `organize` 的移动模式不写库（既有行为）：第 5 步之后要跑一次
+  `deepsky import --dir <vault>/targets --device ...`，否则 `screen export` 是 0 帧；
+  `screen export` 在 0 帧时会直接提示该命令。
+- 文档 6.2（多组筛片结果合并）不在本版范围；`cull` / `site ingest` 仍一次读一个结果文件。
+- M3（`organize.layout` 可配置布局）与「站点显示网盘状态」未实现。
+
+### 测试
+
+- 新增云盘迁移、`deepsky cloud` 数据根与缺依赖提示、`staging-refresh` 手动搬动对账、
+  `seestar-ingest` 落点与状态登记、`screen export` 列契约/删除帧过滤、`pi-subframe --all`
+  的 CSV/vault/旧 manifest 三种输入；全量 `pytest`：284 passed（未装 PySide6 时 GUI 目录跳过）。
 
 ## 0.6.1 (2026-12-26)
 

@@ -14,9 +14,30 @@ from pathlib import Path
 
 from ..adapters.files import write_text
 from ..adapters.verdict import VerdictManifest
+from ..domain.grouping.keys import group_slug
+from ..domain.organize.layout import normalize_device
 
 _COLUMNS = ("file", "target", "night", "device", "filter", "exposure_s",
             "gain", "binning", "size_bytes")
+
+# 0.7.0：库内清单在旧列上补 group / group_dir（见 docs/manual.md 筛片清单）。
+_LIBRARY_COLUMNS = _COLUMNS + ("group", "group_dir")
+_GROUP_COLUMNS = ("group", "group_dir", "frames", "target", "device", "night",
+                  "filter", "exposure_s", "gain", "binning")
+
+
+@dataclass
+class ScreenLibraryExport:
+    out_dir: str
+    input_path: str
+    groups_path: str
+    frames: int
+    groups: int
+
+    def as_dict(self) -> dict:
+        return {"out_dir": self.out_dir, "input": self.input_path,
+                "groups": self.groups_path, "frames": self.frames,
+                "group_count": self.groups}
 
 
 @dataclass
@@ -68,6 +89,64 @@ class ScreeningService:
         write_text(target, _csv_text(rows))
         return ScreenExport(source=str(scan_root), path=str(target), rows=len(rows),
                             skipped_deleted=skipped)
+
+    def export_library(self, destination: str | Path | None = None) -> ScreenLibraryExport:
+        """按库内记录导出 screen_input.csv + screen_groups.csv（0.7.0 CLI 入口）。
+
+        与 `export_input` 的区别：不重新读 FITS 头，直接以 library.db 的未删除帧为准，
+        因此清单与库内记录逐条一致，也包含 gain/binning/组目录。
+        """
+        if self._frames is None:
+            raise RuntimeError("未装配帧仓库，无法按库导出筛片清单")
+        out_dir = Path(destination) if destination else self._roots.screen
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        rows: list[dict] = []
+        groups: dict[str, dict] = {}
+        for row in self._frames.screening_rows():
+            file_path = (row.get("vault_path") or row.get("workspace_path")
+                         or row.get("file_path") or "")
+            target = str(row.get("designation") or "UNKNOWN")
+            night = str(row.get("night_date") or "UNKNOWN_NIGHT")
+            device = normalize_device(row.get("device_profile_id"))
+            filter_name = str(row.get("frame_filter") or row.get("session_filter")
+                              or "UNKNOWN")
+            exposure_s = float(row.get("exposure_s") or 0.0)
+            gain = row.get("gain")
+            binning = row.get("binning")
+            slug = group_slug(filter_name, exposure_s, gain, binning)
+            group_dir = self._roots.group_dir(target, night, device, slug)
+            item = {
+                "file": str(file_path),
+                "target": target,
+                "night": night,
+                "device": device,
+                "filter": filter_name,
+                "exposure_s": exposure_s,
+                "gain": "" if gain is None else gain,
+                "binning": "" if binning is None else binning,
+                "size_bytes": _file_size(file_path),
+                "group": slug,
+                "group_dir": str(group_dir),
+            }
+            rows.append(item)
+            entry = groups.setdefault(str(group_dir), {
+                "group": slug, "group_dir": str(group_dir), "frames": 0,
+                "target": target, "device": device, "night": night,
+                "filter": filter_name, "exposure_s": exposure_s,
+                "gain": "" if gain is None else gain,
+                "binning": "" if binning is None else binning,
+            })
+            entry["frames"] += 1
+
+        input_path = out_dir / "screen_input.csv"
+        groups_path = out_dir / "screen_groups.csv"
+        write_text(input_path, _table_text(_LIBRARY_COLUMNS, rows))
+        write_text(groups_path,
+                   _table_text(_GROUP_COLUMNS, [groups[key] for key in sorted(groups)]))
+        return ScreenLibraryExport(out_dir=str(out_dir), input_path=str(input_path),
+                                   groups_path=str(groups_path), frames=len(rows),
+                                   groups=len(groups))
 
     def archive_result(self, report_path: str | Path,
                        destination: str | Path | None = None) -> Path:
@@ -125,3 +204,21 @@ def _csv_text(rows: list[dict]) -> str:
     for row in rows:
         writer.writerow(row)
     return "\ufeff" + buffer.getvalue()
+
+
+def _table_text(columns: tuple[str, ...], rows: list[dict]) -> str:
+    import io
+
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=list(columns), extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: row.get(key) for key in columns})
+    return "\ufeff" + buffer.getvalue()
+
+
+def _file_size(path: str):
+    try:
+        return Path(path).stat().st_size
+    except OSError:
+        return ""

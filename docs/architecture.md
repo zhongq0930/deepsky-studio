@@ -7,9 +7,10 @@ src/deepsky_studio/
   domain/        纯计算、零 IO（实体、调度、曝光、命名、分组、PI 参数、马赛克断言、计划导出）
   ports/         Protocol：AnalysisAdvisor / CatalogProvider 等可插拔边界
   adapters/      所有外部 IO：FITS 读取与头扫描、筛片清单、文件操作、PI 参数 YAML、星表 CSV
+  cloud/         网盘 Provider（baidu / local / 115），`deepsky cloud` 按需导入
   data/          SQLite 连接、版本化迁移、Repository（SQL 只出现在这里）
   services/      用例编排：import / planning / plan_lifecycle / plan_export / writeback /
-                 reshoot / artifact / organize / group / pi / mosaic
+                 reshoot / artifact / organize / group / pi / mosaic / screening
   app/           装配根（composition）、路径约定（paths）、首启播种（bootstrap）、星历加载
   cli/           argparse 入口，只做参数解析与展示
   gui/           PySide6 五页 + 首启向导；GuiFacade 可脱离 Qt 单测
@@ -17,6 +18,10 @@ src/deepsky_studio/
 
 依赖方向：`cli/gui → services → ports/domain`，`adapters/data` 只被 `services/app` 注入。
 domain 不 import adapters；service 不写 SQL。
+
+`cloud/` 是独立的 Provider 层：`providers/__init__.py` 只做注册与按需导入，
+`cli.main.cmd_cloud` 负责解析 `<数据根>/cloud/<网盘>/` 并调用 `configure()`；
+`requests` 只在真正访问网盘时导入，属于可选依赖组 `cloud`。
 
 ## 数据契约
 
@@ -28,12 +33,43 @@ domain 不 import adapters；service 不写 SQL。
 | `resources/rules/filter_alias.yaml` | 通道别名 | 未命中一律 `UNKNOWN` |
 | `resources/rule_tables/exposure_rules.yaml` | 曝光规则表 | 理想积分兜底来源 |
 | `resources/pi/wbpp_defaults.yaml` | WBPP 参数 | 全部参数在此，代码不写死；占位符见文件头 |
+| `<data_root>/cloud/<网盘>/index.db` | 网盘扫描索引 | 0.7.0：从 pan-cleaner 迁入；路径由 CLI 注入 |
+| `<data_root>/cloud/<网盘>/staging.db` | 待下载/已下载状态机 | 状态取值固定五种，见 `baidu_staging.ALL_STATUSES`；`staging-refresh` 对账 |
+| `<data_root>/cloud/<网盘>/.env` | 网盘凭据（如 `BD_*`） | 不再读旧项目根 `.env` |
+| `vault/targets/screen/screen_input.csv` | 筛片逐帧清单 | 0.7.0 起含 `group` / `group_dir`；列顺序见 `screening_service._LIBRARY_COLUMNS` |
+| `vault/targets/screen/screen_groups.csv` | 筛片组清单 | `pi-subframe --all` 的首选输入 |
+
+## 网盘数据流（0.7.0）
+
+```
+/seestar/<转存目录，名带且只带一个型号>
+        │  deepsky cloud baidu seestar-ingest
+        ▼
+/seestar/待下载/{S50P,S30P}  ──(staging-refresh 对账)──►  staging.db（状态=待下载）
+        │  人工用客户端下载到本地
+        ▼
+本地下载目录 ──(staging-match，size+md5)──► /seestar/已下载/{S50P,S30P}
+        │  deepsky organize --dir <本地下载目录>
+        ▼
+vault/targets/<目标>/<机身>/<夜>/<组>/ ≈≈≈ library.db
+        │  deepsky screen export
+        ▼
+screen_input.csv + screen_groups.csv ──► PI/AstroStack ──► 筛片结果 CSV
+        │  deepsky site ingest --screening（只标记判废，不删除）
+        ▼
+进度 / 缺口 / 站点更新
+```
+
+`staging.db` 状态机（沿用 pan-cleaner，不改语义）：
+`待下载 → 已下载 → 已确认删除`；本地文件缺失记 `已删`；去重回收记 `已去重`。
+`staging-refresh` 只按云端实际位置改路径/状态，云端找不到的记录只报告、不改判。
 
 ## 产物结构
 
 - 落位：`targets/<目标>/<机身>/<天文夜>/<原文件名>`（旧 `sessions/<夜>_<机身>/` 只读兼容）
 - 分组：`deliver/grouped/<目标>/<机身>/<滤镜>_<曝光>s_g<gain>_b<bin>/`
   （`manifest.json`、`approved/`、`flagged/`、`screen.log`；硬链接优先，复制兜底）
+- 筛片：`targets/screen/{screen_input.csv,screen_groups.csv,screen_result.csv}`
 - PI：`deliver/pi/<机身>/ledger.json` 与批次输出目录；账本按机身隔离
 - 马赛克：`deliver/mosaic/<目标>/{manifest.json,solve_plan.txt}`
 - 计划导出：`deliver/plans/plan_<机身>.{csv,json,png}`
@@ -46,3 +82,5 @@ domain 不 import adapters；service 不写 SQL。
 4. 预期输出缺失即判 FAILED，即使进程退出码为 0。
 5. 马赛克三断言（同目标、面板 1..N 连续、尺寸一致）不过就不写 manifest；solve 只出计划，不伪造求解结果。
 6. 时刻内部一律 UTC，展示层转本地时区；天文夜以当地中午为界。
+7. 网盘状态库只由 `staging-*` 写；`staging-refresh` 只读云端、只写本地库，
+   不移动/删除网盘文件；删云端副本必须显式 `staging-confirm`。

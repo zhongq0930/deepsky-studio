@@ -39,6 +39,11 @@
 0.6.1（收口）：
   发布物只有 `deepsky` 一个入口；`deepsky-gui` 脚本已移除，GUI 源码只留在 src/ 里，
   `deepsky` 任何核心命令都不会 import Qt，也不要求安装 PySide6。
+
+0.7.0（云盘入库链路）：
+  deepsky cloud <网盘> <命令>   网盘工具（pan-cleaner 合并；可选依赖组 cloud）
+  deepsky screen export        导出 screen_input.csv / screen_groups.csv（库内全部未删除帧）
+  pi-subframe --all            以 screen_groups.csv 或 vault 组目录为输入
 """
 from __future__ import annotations
 
@@ -689,16 +694,16 @@ def cmd_pi_subframe(args) -> int:
     report = service.run(grouped_root=args.grouped_root, device=args.device,
                          script=args.script, dry_run=args.dry_run,
                          execute=args.run, all_groups=args.all,
-                         background=background)
+                         background=background, groups_csv=args.groups_csv)
 
     if args.json:
         print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
     else:
         print(f"数据根: {roots.root}")
-        print(f"分组目录: {Path(args.grouped_root) if args.grouped_root else roots.grouped}")
+        print(f"输入: {report.input or roots.grouped}")
         print(f"参数: {params_path}")
         if not report.groups:
-            print("没有待处理的分组（先跑 deepsky group）。")
+            print("没有待处理的分组（先 deepsky screen export 或整理素材到 vault/targets）。")
         if args.all and report.batch:
             print(f"批量脚本: {report.batch['script']}")
             print(f"批量启动: {report.batch['batch']}  组数 {report.batch['groups']}")
@@ -1164,6 +1169,68 @@ def cmd_site(args) -> int:
     return 0
 
 
+def cmd_screen(args) -> int:
+    """0.7.0：按库内记录导出筛片清单与组清单。"""
+    from ..services.screening_service import ScreeningService
+
+    roots, container = _build_container(args)
+    try:
+        service = ScreeningService(roots, None, frame_repo=container.frame_repo)
+        exported = service.export_library(args.out)
+    except RuntimeError as exc:
+        print(f"导出失败：{exc}", file=sys.stderr)
+        return 1
+    finally:
+        container.db.close()
+
+    if args.json:
+        print(json.dumps(exported.as_dict(), ensure_ascii=False, indent=2))
+        return 0
+    print(f"数据根: {roots.root}")
+    print(f"输出目录: {exported.out_dir}")
+    print(f"帧清单: {exported.input_path}（{exported.frames} 帧）")
+    print(f"组清单: {exported.groups_path}（{exported.groups} 组）")
+    if exported.frames == 0:
+        print("提示：库内没有未删除的 LIGHT 帧；先 deepsky import --dir <vault>/targets "
+              "入库（organize 的移动模式不会自动写库）。")
+    return 0
+
+
+def cmd_cloud(args) -> int:
+    """`deepsky cloud <网盘> <命令>`：转发给 pan-cleaner 迁移来的 Provider。"""
+    from ..cloud import CloudDependencyError, available, load_provider
+
+    name = getattr(args, "provider", None)
+    if not name:
+        print("用法: deepsky cloud <网盘> <命令> [参数...]")
+        print(f"可用网盘: {', '.join(available())}")
+        print("首次使用需安装可选依赖: pip install -e \".[cloud]\"")
+        return 0
+    try:
+        module = load_provider(name)
+    except KeyError:
+        print(f"不支持的网盘：{name}（可用: {', '.join(available())}）", file=sys.stderr)
+        return 2
+    except CloudDependencyError as exc:
+        print(f"无法使用 deepsky cloud {name}：{exc}", file=sys.stderr)
+        return 2
+
+    roots = _roots(args)
+    module.configure(roots.root / "cloud" / name)
+    try:
+        module.main(list(args.cloud_args))
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        if isinstance(code, int):
+            return code
+        if str(code).strip():
+            print(str(code), file=sys.stderr)
+        return 1
+    return 0
+
+
 def _num(value, digits: int) -> str:
     if value is None:
         return "-"
@@ -1289,7 +1356,9 @@ def build_parser() -> argparse.ArgumentParser:
     subframe.add_argument("--params", default=None,
                           help="筛片参数 YAML（缺省 resources/pi/subframe_defaults.yaml）")
     subframe.add_argument("--grouped-root", default=None,
-                          help="分组产物根（缺省 workspace/deliver/grouped）")
+                          help="兼容旧流程：读分组产物 manifest（缺省按筛片组清单或 vault 组目录）")
+    subframe.add_argument("--groups-csv", default=None,
+                          help="筛片组清单 CSV（缺省 vault/targets/screen/screen_groups.csv）")
     subframe.add_argument("--device", default=None, help="只处理某个机身")
     subframe.add_argument("--script", default=None,
                           help="用自己的筛片脚本覆盖模板（PJSR 路径）")
@@ -1430,6 +1499,24 @@ def build_parser() -> argparse.ArgumentParser:
                              help="确认真的删除判废文件")
     site_ingest.add_argument("--json", action="store_true", help="以 JSON 输出")
     site_ingest.set_defaults(func=cmd_site)
+
+    screen = sub.add_parser("screen", parents=[common],
+                            help="筛片清单：导出库内未删除帧与组（0.7.0）")
+    screen_sub = screen.add_subparsers(dest="screen_action", required=True)
+    screen_export = screen_sub.add_parser(
+        "export", parents=[common],
+        help="导出 screen_input.csv 与 screen_groups.csv（默认 vault/targets/screen）")
+    screen_export.add_argument("--out", default=None, help="输出目录（默认 vault/targets/screen）")
+    screen_export.add_argument("--json", action="store_true", help="以 JSON 输出")
+    screen_export.set_defaults(func=cmd_screen)
+
+    cloud = sub.add_parser("cloud", parents=[common],
+                           help="网盘工具（百度/本地去重；需可选依赖组 cloud）")
+    cloud.add_argument("provider", nargs="?", default=None,
+                       help="网盘名：baidu / local / 115")
+    cloud.add_argument("cloud_args", nargs=argparse.REMAINDER,
+                       help="透传给网盘的命令与参数（如 staging-match --target /seestar ...）")
+    cloud.set_defaults(func=cmd_cloud)
 
     return parser
 

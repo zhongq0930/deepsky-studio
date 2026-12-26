@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import csv
 import json
 import subprocess
 from dataclasses import dataclass, field
@@ -26,7 +27,9 @@ from ..domain.pi import (
     render_template,
     script_context,
 )
-from .pi_service import group_manifests, subprocess_runner
+from .pi_service import discover_organized_group_dirs, group_manifests, subprocess_runner
+
+_FITS_SUFFIXES = {".fit", ".fits", ".fts"}
 
 
 @dataclass
@@ -38,6 +41,7 @@ class SubframeReport:
     batch: dict = field(default_factory=dict)
     counts: dict[str, int] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+    input: str = ""
 
     @property
     def ok(self) -> bool:
@@ -47,6 +51,7 @@ class SubframeReport:
         return {
             "mode": self.mode,
             "params_path": self.params_path,
+            "input": self.input,
             "counts": self.counts,
             "groups": self.groups,
             "results": self.results,
@@ -66,10 +71,9 @@ class PiSubframeService:
     def run(self, grouped_root: str | Path | None = None, device: str | None = None,
             script: str | Path | None = None, dry_run: bool = False,
             execute: bool = False, all_groups: bool = False,
-            background: bool = False) -> SubframeReport:
+            background: bool = False, groups_csv: str | Path | None = None) -> SubframeReport:
         mode = "dry-run" if dry_run else ("run" if execute else "generate")
         report = SubframeReport(mode=mode, params_path=self._params_path)
-        root = Path(grouped_root) if grouped_root else self._roots.grouped
 
         override = None
         if script is not None:
@@ -79,6 +83,17 @@ class PiSubframeService:
                 return report
             override = override_path.read_text(encoding="utf-8")
 
+        if all_groups and grouped_root is None:
+            if self._library_groups(report, groups_csv=groups_csv, device=device,
+                                    override=override):
+                self._batch(report, dry_run=dry_run, execute=execute,
+                            background=background, override=override)
+                return report
+            if report.errors:
+                return report
+
+        root = Path(grouped_root) if grouped_root else self._roots.grouped
+        report.input = f"分组产物: {root}"
         for group_dir, data in group_manifests(root):
             group = self._to_group(group_dir, data)
             if device and group.device != device:
@@ -106,6 +121,54 @@ class PiSubframeService:
                 report.counts[status] = report.counts.get(status, 0) + 1
         return report
 
+    # --- 输入：筛片组清单 / vault 组目录 ---
+    def _library_groups(self, report: SubframeReport, groups_csv: str | Path | None,
+                        device: str | None, override: str | None) -> bool:
+        """0.7.0 的 --all 输入：screen_groups.csv → vault 组目录。
+
+        返回 True 表示已找到组；False 时由调用方回落到旧的 grouped manifest。
+        """
+        csv_path = (Path(groups_csv) if groups_csv
+                    else self._roots.screen / "screen_groups.csv")
+        if groups_csv is not None and not csv_path.is_file():
+            report.errors.append(f"筛片组清单不存在：{csv_path}")
+            return False
+        if csv_path.is_file():
+            with open(csv_path, encoding="utf-8-sig", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            for row in rows:
+                record = self._record_from_row(row, override)
+                if device and record["device"] != device:
+                    continue
+                report.groups.append(record)
+            report.input = f"筛片组清单: {csv_path}"
+            return True
+
+        found = discover_organized_group_dirs(self._roots.targets, device=device)
+        if not found:
+            return False
+        for group_dir, group in found:
+            report.groups.append(self._record(
+                group, group_dir, override, frame_paths=_fits_files(group_dir)))
+        report.input = f"vault 组目录: {self._roots.targets}"
+        return True
+
+    def _record_from_row(self, row: dict, override: str | None) -> dict:
+        group_dir_text = str(row.get("group_dir") or "").strip()
+        group_dir = Path(group_dir_text) if group_dir_text else Path(".")
+        frame_paths = _fits_files(group_dir) if group_dir_text else []
+        group = PiGroup(
+            target=str(row.get("target") or "UNKNOWN"),
+            device=str(row.get("device") or "unknown-device"),
+            group=str(row.get("group") or group_dir.name),
+            filter=str(row.get("filter") or "UNKNOWN"),
+            binning=_opt_int(row.get("binning")),
+            gain=_opt_float(row.get("gain")),
+            exposure_s=_opt_float(row.get("exposure_s")) or 0.0,
+            frames=_opt_int(row.get("frames")) or len(frame_paths),
+        )
+        return self._record(group, group_dir, override, frame_paths=frame_paths)
+
     # --- 批量 ---
     def _batch(self, report: SubframeReport, dry_run: bool, execute: bool,
                background: bool, override: str | None) -> None:
@@ -130,6 +193,7 @@ class PiSubframeService:
                 "group": record["group"], "group_dir": record["group_dir"],
                 "csv": record["csv"], "filter": record["filter"],
                 "frames": record["frames"],
+                "frame_paths": record.get("frame_paths", []),
             } for record in report.groups]
             context = {
                 "groups_json": json.dumps(payload, ensure_ascii=False),
@@ -226,7 +290,8 @@ class PiSubframeService:
         )
 
     def _record(self, group: PiGroup, group_dir: Path,
-                override: str | None) -> dict:
+                override: str | None, frame_paths=None) -> dict:
+        frame_paths = list(frame_paths or [])
         return {
             "device": group.device,
             "target": group.target,
@@ -238,7 +303,9 @@ class PiSubframeService:
             "batch": str(group_dir / self._params.batch_name),
             "csv": str(group_dir / self._params.output_csv),
             "script_source": "override" if override is not None else "template",
-            "missing_approved": not (group_dir / "approved.txt").is_file(),
+            "missing_approved": (not (group_dir / "approved.txt").is_file()
+                                 and not frame_paths),
+            "frame_paths": frame_paths,
             "written": False,
         }
 
@@ -284,3 +351,30 @@ class PiSubframeService:
             "error": error,
             "csv": record["csv"],
         }
+
+
+def _fits_files(group_dir: Path) -> list[str]:
+    if not group_dir.is_dir():
+        return []
+    return [str(p) for p in sorted(group_dir.iterdir())
+            if p.is_file() and p.suffix.lower() in _FITS_SUFFIXES]
+
+
+def _opt_int(value) -> int | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return int(float(text))
+    except ValueError:
+        return None
+
+
+def _opt_float(value) -> float | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None

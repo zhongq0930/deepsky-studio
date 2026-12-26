@@ -31,6 +31,12 @@ datas = [
 
 hiddenimports = [
     "deepsky_studio.cli.main",
+    # 0.7.0：cloud 子命令按需 importlib 加载 Provider，静态分析发现不了。
+    # 只带 Provider 代码；requests 仍是可选依赖（不装时 deepsky cloud 给提示）。
+    "deepsky_studio.cloud.providers.baidu",
+    "deepsky_studio.cloud.providers.baidu_staging",
+    "deepsky_studio.cloud.providers.local",
+    "deepsky_studio.cloud.providers.p115",
     "yaml",
     "skyfield",
     "skyfield_data",

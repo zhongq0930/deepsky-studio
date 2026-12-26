@@ -45,7 +45,7 @@ def test_no_gui_subcommand_exposed():
     assert subparsers, "顶层子命令解析器缺失"
     choices = set(subparsers[0].choices)
     assert "gui" not in choices
-    assert {"verify", "import", "organize", "site"} <= choices
+    assert {"verify", "import", "organize", "site", "cloud", "screen"} <= choices
 
 
 def test_main_without_args_prints_help(capsys):
@@ -110,5 +110,13 @@ def test_core_cli_runs_without_pyside6(tmp_path):
     assert '"ok": true' in completed.stdout.lower()
 
 
-def test_version_is_0_6_1():
-    assert __version__ == "0.6.1"
+def test_core_dependencies_do_not_require_requests():
+    data = _pyproject()
+    core = data["project"]["dependencies"]
+    assert not any(dep.lower().startswith("requests") for dep in core)
+    assert any(dep.lower().startswith("requests")
+               for dep in data["project"]["optional-dependencies"]["cloud"])
+
+
+def test_version_is_0_7_0():
+    assert __version__ == "0.7.0"

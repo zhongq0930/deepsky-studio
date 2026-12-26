@@ -47,8 +47,29 @@
 - 依赖收敛与 `uv.lock`
 - 验收：`uv lock` 成功、`pytest` 全绿、构建脚本可在 Windows 一键出包
 
+## 0.7.0：云盘入库链路（M1/M2/M4）
+
+按《素材入库链路开发文档》推进；M3（可配置整理布局）暂缓，「站点显示网盘状态」不做。
+
+- M1 合并 pan-cleaner：`src/providers/` → `src/deepsky_studio/cloud/providers/`；
+  新增 `deepsky cloud <网盘> <命令>`，参数保持；网盘数据放 `<数据根>/cloud/<网盘>/`；
+  `requests` 进可选依赖组 `cloud`，未安装时给出安装提示；迁移离线测试。
+- M2 打通第 1～4 步：`seestar-ingest` 落点 `/seestar/待下载/{型号}` 并登记 `staging.db`
+  （状态「待下载」）；暂存命令 `--target` 统一缺省 `/seestar`；
+  新增 `staging-refresh` 对账，覆盖手动搬动。
+- M4 筛片清单：新增 `deepsky screen export`，输出 `screen_input.csv`（含 group/group_dir）
+  与 `screen_groups.csv`；`pi-subframe --all` 以 `screen_groups.csv` 或 vault 组目录为输入。
+- 不做：删除判废帧（回填只标记）、网盘上传/下载接口、GUI、第 9 步网盘同步。
+- 验收：`deepsky cloud` 各子命令可用且离线测试全绿；不装 `cloud` 组时其余命令不受影响；
+  ingest 后文件在 `/seestar/待下载/<型号>`、`staging-status` 数量与云端一致；
+  手动搬动后 `staging-refresh` 状态一致；`screen export` 覆盖库内全部未删除帧；
+  全量 `pytest` 通过，离线测试不依赖真实网盘或 PixInsight。
+
 ## 待办（后续版本）
 
+- M3：`organize.layout` 可配置目录模板（设计见入库文档 4.3/5.2，本版不排期）
+- 多组筛片结果合并（入库文档 6.2）：当前 `cull` / `site ingest` 一次读一个结果文件
+- 站点显示网盘「待下载/已下载」数量与大小（可选，本版不做）
 - 真实 PI 调用联调（当前为命令生成 + 账本判定，执行需本机装 PixInsight）
 - 求解器（ASTAP）实跑接入，当前只生成 solve_plan.txt
 - GUI 写操作（目前五页以只读展示 + 刷新为主）

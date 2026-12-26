@@ -66,8 +66,12 @@ batch_template: |
   var DEEPSKY_GROUPS = {groups_json};
 
   function processGroup( group ) {
-     // 待实机验证：读取该组 approved.txt（由 deepsky group 生成）
-     var frames = File.readLines( group.group_dir + "/approved.txt" );
+     // 优先读 approved.txt（deepsky group 产物）；
+     // vault 组目录 / screen_groups.csv 输入没有该文件时，用清单里的帧路径。
+     var listFile = group.group_dir + "/approved.txt";
+     var frames = ( group.frame_paths && group.frame_paths.length > 0 )
+                  ? group.frame_paths
+                  : File.readLines( listFile );
 
      // 待实机验证：SubframeSelector 进程实例、参数键与 CSV 输出接口
      var sfs = new SubframeSelectorProcess();
