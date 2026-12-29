@@ -29,10 +29,44 @@ deepsky organize --undo data/logs/organize-20261222-181500.jsonl
 ```
 
 落位规则（0.5.0）：`targets/<目标>/<机身>/<天文夜>/<滤镜>_<曝光>s_g<gain>_b<bin>/<原文件名>`。
-目标/夜/机身来自 FITS 头（`OBJECT`/`DATE-OBS`/`INSTRUME`），`--device` 可强制覆盖；
+目标/夜来自 FITS 头（`OBJECT`/`DATE-OBS`），机身按 FITS 主头逐帧识别（判据见下节）；
 滤镜/gain/bin 缺失时分别归一到 `UNKNOWN`/`0`/`1`。机身与天文夜始终是独立层级，
 目录名里不会再出现 `<夜>_<机身>`。同名不同尺寸不会覆盖，列在「冲突」里。
 主链路只有两个根：源目录（每次整理时指定）+ vault。
+
+### 机身识别与旧数据分流（0.7.2）
+
+`<机身>` 不靠目录名/文件名，也不靠分辨率。判据顺序：
+`CREATOR` → `FOCALLEN` → `TELESCOP`（去序列号的机型前缀）→ `INSTRUME`。
+
+| 机身 | CREATOR | FOCALLEN | 分辨率 | 目录 / 画像 id | 网盘型号目录 |
+| --- | --- | --- | --- | --- | --- |
+| 老 S50 | `ZWO Seestar S50` | 250 | 1080×1920 | `seestar-s50` | — |
+| S50 Pro | `ZWO Seestar S50 Pro` | 260 | 2160×3840 | `seestar-s50p` | `S50P` |
+| S30 Pro | `ZWO Seestar S30 Pro` | 160 | 2160×3840 | `seestar-s30p` | `S30P` |
+| 老 S30（预留） | — | 150 | 1080×1920 | `seestar-s30` | — |
+
+- **分辨率/GAIN 不参与判机型**：S50 Pro 与 S30 Pro 同为 `2160×3840` / `g200`，
+  只看尺寸必然混批；`INSTRUME` 只有老 S50 有，也不能当主判据。
+- `--device <id>` 强制单一机身（混放素材不要用）；`--fallback-device`（默认
+  `seestar-s50`）只在头里**完全没有**机型字段时兜底。Seestar 头但型号未收录
+  （如 S70）会落 `unknown-device` 并告警，整理时 dry-run 会打印「无法识别机身」。
+- 每台机身对应一份 `resources/profiles/<id>.yaml`；新机型补一份画像即可参与整理/入库，
+  `deepsky verify` 会检查随包画像是否齐全。
+
+已经混在一起的旧数据（例如两台机都曾落在 `targets/M31/seestar-s50/`）：
+
+```bash
+deepsky organize --dir <vault>/targets            # 1) dry-run：混放帧会被规划到 seestar-s50p / seestar-s30p
+deepsky organize --dir <vault>/targets --yes      #    确认后物理分流（可 --undo 日志）
+deepsky import --dir <vault>/targets              # 2) 不加 --device：按头纠正库内 session
+```
+
+第 2 步对同哈希帧不会重复入库，只会把帧迁到正确机身的 session（筛片结论与有效积分保留），
+旧 session 清空后自动删除，输出「纠正旧索引 N 帧」。之后 `screen export` 的 `device` 列、
+`group`/`pi-subframe` 的批次键都会按真实机身隔离。头里确实没有机型字段的帧按
+`--fallback-device` 兜底；需要强制归属时用 `--device <id>`。
+
 
 叠加成品（0.7.1）：帧类型按 FITS 头 `IMAGETYP`（含 `MASTER LIGHT` / `STACK`）、
 叠加帧数 `STACKCNT`/`NCOMBINE`/`NSTACK`、文件名 `Stacked_*` 或 `*_stacked`、
@@ -43,7 +77,7 @@ deepsky organize --undo data/logs/organize-20261222-181500.jsonl
 - 之前已经整理过、叠加件和单帧混在 `<夜>/<组>/` 里的数据：直接再跑一次
   `deepsky organize --dir <vault>/targets` 看计划，确认后加 `--yes`；它只按 FITS 头
   把叠加件挪到 `targets/<目标>/stacks/`，单帧原地不动（路径不变的文件会显示「已在目标位置」并跳过）。
-- 库里的记录：重新入库一次（`deepsky import --dir <vault>/targets --device <机身>` 或
+- 库里的记录：重新入库一次（`deepsky import --dir <vault>/targets` 或
   `deepsky organize --dir <vault>/targets --in-place --yes`）。移动过的文件会按新路径重新读头，
   同哈希记录会被纠正成 `role='STACK'`，不再计入 session 帧数、有效积分与筛片清单。
 - 不需要重跑 `deepsky layout migrate`；旧布局里的叠加件在迁移时已按同一规则分开。
@@ -107,7 +141,7 @@ deepsky cloud baidu staging-status             # 查看待下载/已下载数量
 deepsky cloud baidu staging-match --download-dir D:\Downloads   # 4) 匹配后移到「已下载」
 deepsky cloud baidu staging-refresh            # 手动搬动云端文件后对账（只读云端、只写状态库）
 deepsky organize --dir D:\Downloads             # 5) 整理入库（先 dry-run，再 --yes）
-deepsky import --dir <vault>/targets --device seestar-s50   # 写库后才能导出筛片清单
+deepsky import --dir <vault>/targets            # 写库（逐帧识别机身；混放素材不要加 --device）
 deepsky screen export                          # 6) 导出筛片清单
 # 7) PI SubframeSelector / AstroStack 筛片
 deepsky site ingest --screening 筛片结果.csv    # 8) 只标记判废，不删判废帧
@@ -116,7 +150,7 @@ deepsky site ingest --screening 筛片结果.csv    # 8) 只标记判废，不�
 - `/seestar` 下的一级目录按名字识别型号：没有型号或同时出现 S50P、S30P 的目录会跳过；
   `待下载`、`已下载`、`_dedupe_trash` 不参与识别。
 - `organize` 的移动模式只搬文件、不写库；筛片清单按 `library.db` 生成，
-  所以整理后要再跑一次 `deepsky import --dir <vault>/targets --device ...`；
+  所以整理后要再跑一次 `deepsky import --dir <vault>/targets`（缺省逐帧识别机身）；
   也可以对已在 vault 内的目录用 `organize --dir <vault>/targets --in-place --yes`。
 - `seestar-ingest` 的 `--target` 缺省 `/seestar`（`--root` 仍兼容）；
   落点不存在且接口无法创建时，会提示先在网盘客户端建好
@@ -195,7 +229,7 @@ deepsky plan --week 2026-12-14 --apply --export data/deliver/plans
 ## 七、回写与补拍
 
 ```bash
-deepsky import --dir data/targets --device seestar-s50   # 导入会自动匹配 slot
+deepsky import --dir data/targets   # 导入会自动匹配 slot（机身按 FITS 头识别）
 deepsky writeback --device seestar-s50 --date 2026-12-19
 deepsky reshoot                 # 补拍清单
 deepsky reshoot --apply         # 标记需补拍

@@ -46,7 +46,7 @@ deepsky cloud baidu seestar-ingest        # 2) 按型号合并到 /seestar/待�
 deepsky cloud baidu staging-match --download-dir D:\Downloads
 # 4) 本地文件与云端 size+md5 匹配后，云端文件移到 /seestar/已下载
 deepsky organize --dir D:\Downloads --yes                    # 5) 整理到 vault
-deepsky import --dir <vault>/targets --device seestar-s50    # 写库
+deepsky import --dir <vault>/targets                          # 写库（逐帧识别机身）
 deepsky screen export                                        # 6) 导出筛片清单
 deepsky pi-subframe --all --run           # 7) 或交给 PI SubframeSelector / AstroStack
 deepsky site ingest --screening 结果.csv  # 8) 只标记判废，不删除判废帧
@@ -129,6 +129,26 @@ python -m deepsky_studio.gui --data-root ./data
 
 组目录名缺失值归一：滤镜 `UNKNOWN`、gain `0`、binning `1`（不再出现 `NA` 或 `<夜>_<机身>`）。
 
+机身识别（0.7.2）：`<机身>` 层级按 FITS 主头逐帧判定，不靠目录名/文件名，也不靠分辨率。
+判据顺序 `CREATOR` → `FOCALLEN` → `TELESCOP`（机型前缀，去序列号）→ `INSTRUME`：
+
+| 机身 | CREATOR | FOCALLEN | 目录 / 画像 id | 网盘型号目录 |
+| --- | --- | --- | --- | --- |
+| 老 S50 | `ZWO Seestar S50` | 250 | `seestar-s50` | —（本地素材） |
+| S50 Pro | `ZWO Seestar S50 Pro` | 260 | `seestar-s50p` | `S50P` |
+| S30 Pro | `ZWO Seestar S30 Pro` | 160 | `seestar-s30p` | `S30P` |
+| 老 S30（预留） | — | 150 | `seestar-s30` | — |
+
+- 分辨率/GAIN **不参与**：S50 Pro 与 S30 Pro 都是 `2160×3840` / `g200`，只看尺寸必然混批；
+  `INSTRUME` 只有老 S50 有，不能当主判据。
+- `organize` / `import` 缺省逐帧识别；`--device <id>` 可强制单一机身（混放素材不要用）。
+  头里完全没有机型字段时按 `--fallback-device`（默认 `seestar-s50`）兜底；
+  Seestar 头但型号未收录（如 S70）一律落 `unknown-device` / 跳过并告警，不猜。
+- 旧数据已在同一个 `seestar-s50` 目录/同一批 session 里混放：先
+  `deepsky organize --dir <vault>/targets`（dry-run 后 `--yes`）物理分流，再
+  `deepsky import --dir <vault>/targets`（不加 `--device`）按头纠正库内 session；
+  详见 [使用手册](docs/manual.md)。
+
 叠加成品与单帧分开（0.7.1）：帧类型由 FITS 头 `IMAGETYP`/`STACKCNT`、文件名
 `Stacked_*` / `*_stacked`、所在目录名 `stacked|stack|stacks` 判定。判定为叠加成品的帧
 落 `targets/<目标>/stacks/<机身>/<组>/`，不进单帧的 `<天文夜>/<组>/`；入库时
@@ -159,7 +179,7 @@ PI 筛片参数全部在 `resources/pi/subframe_defaults.yaml`，PJSR API 与 PI
 - [静态站点：部署 / CSV 契约 / 隐私边界](docs/site.md)
 - [离线星历说明](resources/ephemeris/README.md)
 
-当前版本 **0.7.1**。
+当前版本 **0.7.2**。
 
 ## 开发
 

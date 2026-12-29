@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ...domain.device import detect_device
 from ...domain.model import (
     ScannedFrame,
     canonical_target_name,
@@ -18,7 +19,6 @@ from ...domain.organize import UNKNOWN_DEVICE, normalize_device
 from .frame_reader import detect_frame_type, extract_header_fields, normalize_filter_value
 
 _FITS_SUFFIXES = {".fit", ".fits", ".fts"}
-_DEVICE_KEYS = ("INSTRUME", "TELESCOP", "CAMERA", "DEVICE")
 _EXPOSURE_KEYS = ("EXPTIME", "EXPOSURE", "EXPTIME_S")
 
 
@@ -66,9 +66,8 @@ class HeaderScanner:
         target = canonical_target_name(base) or "UNKNOWN"
 
         fields = extract_header_fields(header, self._normalize_filter)
-        device = self._device or normalize_device(
-            next((header.get(k) for k in _DEVICE_KEYS if header.get(k)), "")
-        )
+        identity = detect_device(header)
+        device = self._device or identity.device_id or UNKNOWN_DEVICE
 
         exposure = 0.0
         for key in _EXPOSURE_KEYS:
@@ -103,6 +102,8 @@ class HeaderScanner:
             date_obs=str(header.get("DATE-OBS") or "") or None,
             object_name=object_name or None,
             frame_type=detect_frame_type(header, file_name, target_path.parent.name),
+            device_source=identity.source,
+            device_evidence=identity.evidence,
         )
 
     def scan_tree(self, root: str | Path, recursive: bool = True) -> list[ScannedFrame]:

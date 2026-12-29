@@ -45,6 +45,7 @@ class IndexReport:
     new_frames: int = 0
     duplicate_frames: int = 0
     stack_frames: int = 0
+    rehomed_frames: int = 0
     session_ids: list[int] = field(default_factory=list)
     target_ids: list[int] = field(default_factory=list)
     note: str = ""
@@ -93,19 +94,36 @@ class OrganizeService:
                 "source": str(Path(source))}
 
     def index(self, source: str | Path, device: str, site_id: int | None = None,
-              timezone: str | None = None, recursive: bool = True) -> IndexReport:
+              timezone: str | None = None, recursive: bool = True,
+              rehome: bool = False) -> IndexReport:
         """只入库、不动文件（--in-place / --index-only）。"""
         if self._indexer is None:
             raise RuntimeError("未装配导入索引器，无法执行 index-only")
         result = self._indexer.import_tree(
             source, device_id=device, site_id=site_id, recursive=recursive,
-            timezone=timezone,
+            timezone=timezone, rehome=rehome,
         )
+        return self._report(result)
+
+    def index_files(self, paths, device: str, site_id: int | None = None,
+                    timezone: str | None = None, rehome: bool = False) -> IndexReport:
+        """只入库指定的这批文件（0.7.2：逐机身后按设备分组调用）。"""
+        if self._indexer is None:
+            raise RuntimeError("未装配导入索引器，无法执行 index-only")
+        result = self._indexer.import_files(
+            paths, device_id=device, site_id=site_id,
+            timezone=timezone, rehome=rehome,
+        )
+        return self._report(result)
+
+    @staticmethod
+    def _report(result) -> IndexReport:
         return IndexReport(
             scanned=result.scanned_frames,
             new_frames=result.new_frames,
             duplicate_frames=result.duplicate_frames,
             stack_frames=result.stack_frames,
+            rehomed_frames=result.rehomed_frames,
             session_ids=list(result.session_ids),
             target_ids=list(result.target_ids),
             note=result.note,

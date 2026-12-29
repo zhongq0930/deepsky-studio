@@ -4,7 +4,7 @@
 
 ```
 src/deepsky_studio/
-  domain/        纯计算、零 IO（实体、调度、曝光、命名、分组、PI 参数、马赛克断言、计划导出）
+  domain/        纯计算、零 IO（实体、调度、曝光、命名、分组、机身识别、PI 参数、马赛克断言、计划导出）
   ports/         Protocol：AnalysisAdvisor / CatalogProvider 等可插拔边界
   adapters/      所有外部 IO：FITS 读取与头扫描、筛片清单、文件操作、PI 参数 YAML、星表 CSV
   cloud/         网盘 Provider（baidu / local / 115），`deepsky cloud` 按需导入
@@ -29,7 +29,7 @@ domain 不 import adapters；service 不写 SQL。
 | --- | --- | --- |
 | `data/` 无（项目内） | SQLite `library.db` | 迁移 `data/migrations/NNNN_*.sql`，`schema_version` 只增不改 |
 | `resources/catalogs/*.csv` | 内置星表 | 字段兼容 `designation, ra_deg, dec_deg, ...` |
-| `resources/profiles/*.yaml` | 设备画像 | 新增字段必须可选 |
+| `resources/profiles/*.yaml` | 设备画像 | 新增字段必须可选；`id` 与 FITS 头识别出的机身 id 一致（`seestar-s50` / `seestar-s50p` / `seestar-s30p` / `seestar-s30`） |
 | `resources/rules/filter_alias.yaml` | 通道别名 | 未命中一律 `UNKNOWN` |
 | `resources/rule_tables/exposure_rules.yaml` | 曝光规则表 | 理想积分兜底来源 |
 | `resources/pi/wbpp_defaults.yaml` | WBPP 参数 | 全部参数在此，代码不写死；占位符见文件头 |
@@ -68,6 +68,8 @@ screen_input.csv + screen_groups.csv ──► PI/AstroStack ──► 筛片结
 
 - 落位（单帧）：`targets/<目标>/<机身>/<天文夜>/<组>/<原文件名>`
   （旧 `sessions/<夜>_<机身>/` 只读兼容）
+- 机身 id（0.7.2）：`seestar-s50` / `seestar-s50p` / `seestar-s30p`（老 S30 预留
+  `seestar-s30`）；网盘型号目录 `S50P` ↔ `seestar-s50p`、`S30P` ↔ `seestar-s30p`
 - 叠加成品（0.7.1）：`targets/<目标>/stacks/<机身>/<组>/<原文件名>`，与 PI master 同根；
   入库 `frame.role='STACK'`，不计入 session 帧数 / 有效积分 / 筛片清单 / 通道进度
 - 分组：`deliver/grouped/<目标>/<机身>/<滤镜>_<曝光>s_g<gain>_b<bin>/`
@@ -90,3 +92,8 @@ screen_input.csv + screen_groups.csv ──► PI/AstroStack ──► 筛片结
 8. 帧类型（单帧 / 叠加成品）只在 `adapters/imaging.detect_frame_type` 判定，
    `domain`/`services` 只读 `ScannedFrame.frame_type`；叠加成品不得进入单帧组目录、
    筛片清单与 WBPP 批次发现。
+9. 机身只在 `domain/device.detect_device` 判定：`CREATOR` → `FOCALLEN` →
+   `TELESCOP`（去序列号机型前缀）→ `INSTRUME`；**分辨率/GAIN 不参与**
+   （S50 Pro 与 S30 Pro 同为 2160×3840 / g200）。识别不出就落 `unknown-device` /
+   跳过告警，绝不按分辨率或文件名猜；`<机身>` 层级、session 的 `device_profile_id`
+   都必须来自这里。

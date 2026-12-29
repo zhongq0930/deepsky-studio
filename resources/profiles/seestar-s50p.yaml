@@ -1,0 +1,27 @@
+# Seestar S50 Pro 设备画像（0.7.2 新增）
+# 光学/分辨率参数来自 2026-12-29 实测 FITS 主头（CREATOR='ZWO Seestar S50 Pro'、
+# FOCALLEN=260、NAXIS1×NAXIS2=2160×3840）；其余能力沿用同系列口径，实测后再改本文件。
+# 与老 S50 的差异：焦比 260/50、分辨率 2160×3840、像元尺度 2.30″/px。
+id: seestar-s50p
+display_name: ZWO Seestar S50 Pro
+mount_type: ALTAZ          # 经纬仪（Alt-Az），有场旋
+sensor_type: OSC           # 彩色一体化传感器
+focal_length_mm: 260
+aperture_mm: 50            # f/5.2
+pixel_size_um: 2.9
+res_x: 3840
+res_y: 2160
+bit_depth: 16
+# 与老 S50 相同：无独立广角端
+wide_focal_mm: null
+wide_res_x: null
+wide_res_y: null
+# 校准能力：机内已做暗场，无平场 → 走软件平场/背景建模（同系列口径）
+can_darks: false
+can_flats: false
+can_bias: false
+internal_dark: true
+needs_software_flat: true
+max_sub_exposure_s: 60     # 实测已有 60s 单帧
+# Siril SPCC 内置预设未收录该机型；不填值，避免猜错传感器
+siril_sensor_preset: null

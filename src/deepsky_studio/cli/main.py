@@ -62,6 +62,9 @@ from ..data import Database
 _REQUIRED_RESOURCES = (
     "catalogs/messier.csv",
     "profiles/seestar-s50.yaml",
+    "profiles/seestar-s50p.yaml",
+    "profiles/seestar-s30p.yaml",
+    "profiles/seestar-s30.yaml",
     "rule_tables/exposure_rules.yaml",
     "rules/filter_alias.yaml",
     "pi/wbpp_defaults.yaml",
@@ -224,6 +227,62 @@ def _seed(container, args) -> int:
     return site_id
 
 
+def _seed_base(container, args) -> int:
+    """0.7.2：逐帧识别机身时只播种站点与星表；设备画像按识别出的机型逐个播种。"""
+    from ..app.bootstrap import SiteSpec, seed_catalogs, seed_site
+
+    site_id = seed_site(container, SiteSpec(
+        name=args.site_name, lat=args.lat, lon=args.lon,
+        elevation_m=args.elev, bortle=args.bortle, timezone=args.tz,
+    ), site_id=1)
+    seed_catalogs(container, args.catalog or [])
+    return site_id
+
+
+def _split_by_device(frames):
+    """按 FITS 头证据把帧分成三堆：已识别机型 / 无机型字段 / 有字段但识别不了。"""
+    from ..domain.organize import UNKNOWN_DEVICE
+
+    groups: dict[str, list[Path]] = {}
+    headless: list[Path] = []
+    unknown: list[tuple[Path, str]] = []
+    for frame in frames:
+        path = Path(frame.path)
+        if frame.device and frame.device != UNKNOWN_DEVICE:
+            groups.setdefault(frame.device, []).append(path)
+        elif frame.device_evidence:
+            unknown.append((path, frame.device_evidence))
+        else:
+            headless.append(path)
+    return groups, headless, unknown
+
+
+def _merge_import_results(results):
+    """把逐机身导入结果合并成一份总数（CLI 输出用）。"""
+    from ..services.import_service import ImportResult
+
+    total = ImportResult()
+    for result in results:
+        total.scanned_frames += result.scanned_frames
+        total.new_frames += result.new_frames
+        total.duplicate_frames += result.duplicate_frames
+        total.accepted_frames += result.accepted_frames
+        total.rejected_frames += result.rejected_frames
+        total.stack_frames += result.stack_frames
+        total.rehomed_frames += result.rehomed_frames
+        total.created_sessions += result.created_sessions
+        total.reused_sessions += result.reused_sessions
+        total.matched_slots += result.matched_slots
+        total.session_ids.extend(result.session_ids)
+        total.target_ids.extend(result.target_ids)
+        total.unreviewed = total.unreviewed or result.unreviewed
+        total.note = total.note or result.note
+        total.verdict_source = total.verdict_source or result.verdict_source
+    total.session_ids = sorted(set(total.session_ids))
+    total.target_ids = sorted(set(total.target_ids))
+    return total
+
+
 def _parse_date(value: str) -> date:
     return datetime.strptime(value, "%Y-%m-%d").date()
 
@@ -310,32 +369,88 @@ def cmd_plan(args) -> int:
 
 def cmd_import(args) -> int:
     roots, container = _build_container(args)
+    results: list[tuple[str, object]] = []
+    headless: list[Path] = []
+    unknown: list[tuple[Path, str]] = []
+    profile_errors: list[str] = []
     try:
-        site_id = _seed(container, args)
-        result = container.import_service.import_tree(
-            args.dir, device_id=args.device, site_id=site_id,
-            verdict_path=args.verdict, recursive=not args.no_recursive,
-            timezone=args.tz,
-        )
-    except (FileNotFoundError, ValueError) as exc:
+        if args.device:
+            site_id = _seed(container, args)
+            result = container.import_service.import_tree(
+                args.dir, device_id=args.device, site_id=site_id,
+                verdict_path=args.verdict, recursive=not args.no_recursive,
+                timezone=args.tz,
+            )
+            results.append((args.device, result))
+        else:
+            if args.profile:
+                print("自动识别机身模式下不能用 --profile；请改用 --device 指定单一机身。",
+                      file=sys.stderr)
+                return 2
+            if not Path(args.dir).exists():
+                raise FileNotFoundError(f"素材目录不存在：{args.dir}")
+            scanner = _scanner(args)
+            frames = scanner.scan_tree(args.dir, recursive=not args.no_recursive)
+            if not frames:
+                raise FileNotFoundError(f"{args.dir} 下无 .fit/.fits/.fts 帧")
+            groups, headless, unknown = _split_by_device(frames)
+            if headless:
+                groups.setdefault(args.fallback_device, []).extend(headless)
+            site_id = _seed_base(container, args)
+            for device in sorted(groups):
+                try:
+                    _ensure_device(container, device)
+                except FileNotFoundError:
+                    profile_errors.append(
+                        f"{device}: 缺少设备画像 resources/profiles/{device}.yaml；"
+                        f"请补充画像后用 --device 指定")
+                    continue
+                result = container.import_service.import_files(
+                    groups[device], device_id=device, site_id=site_id,
+                    source_dir=args.dir, verdict_path=args.verdict,
+                    timezone=args.tz, rehome=True,
+                )
+                results.append((device, result))
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"导入失败：{exc}", file=sys.stderr)
         return 1
     finally:
         container.db.close()
 
-    mode = "未筛（无外部清单）" if result.unreviewed else f"外部筛片：{result.verdict_source}"
+    if not results and (profile_errors or unknown):
+        for message in profile_errors:
+            print(f"  [失败] {message}", file=sys.stderr)
+        for path, reason in unknown:
+            print(f"  [跳过] {path}: 无法识别机身（{reason}）", file=sys.stderr)
+        return 1
+
+    combined = _merge_import_results([result for _, result in results])
+    mode = "未筛（无外部清单）" if combined.unreviewed else f"外部筛片：{combined.verdict_source}"
     print(f"数据根: {roots.root}")
-    print(f"扫描帧: {result.scanned_frames}  新入库: {result.new_frames}  "
-          f"重复跳过: {result.duplicate_frames}")
-    print(f"session: 新建 {result.created_sessions} / 复用 {result.reused_sessions}  "
-          f"（{'、'.join(str(x) for x in result.session_ids)}）")
-    print(f"目标: {'、'.join(str(x) for x in result.target_ids) or '无'}")
-    print(f"通过帧: {result.accepted_frames}  判废帧: {result.rejected_frames}")
-    if result.stack_frames:
-        print(f"叠加成品: {result.stack_frames} 帧（role=STACK，不计入帧数/有效积分）")
+    for device, result in results:
+        extra = f"  纠偏旧索引 {result.rehomed_frames}" if result.rehomed_frames else ""
+        print(f"机身 {device}: 扫描 {result.scanned_frames}  新入库 {result.new_frames}  "
+              f"重复 {result.duplicate_frames}{extra}")
+    if headless:
+        print(f"无机型字段的帧 {len(headless)} 个：按 --fallback-device "
+              f"{args.fallback_device} 入库（头里没有 CREATOR/TELESCOP/FOCALLEN/INSTRUME）")
+    print(f"扫描帧: {combined.scanned_frames}  新入库: {combined.new_frames}  "
+          f"重复跳过: {combined.duplicate_frames}")
+    print(f"session: 新建 {combined.created_sessions} / 复用 {combined.reused_sessions}  "
+          f"（{'、'.join(str(x) for x in combined.session_ids)}）")
+    print(f"目标: {'、'.join(str(x) for x in combined.target_ids) or '无'}")
+    print(f"通过帧: {combined.accepted_frames}  判废帧: {combined.rejected_frames}")
+    if combined.stack_frames:
+        print(f"叠加成品: {combined.stack_frames} 帧（role=STACK，不计入帧数/有效积分）")
+    if combined.rehomed_frames:
+        print(f"纠正旧索引: {combined.rehomed_frames} 帧按 FITS 头迁到对应机身的 session")
     print(f"筛片状态: {mode}")
-    print(f"备注: {result.note}")
-    return 0
+    print(f"备注: {combined.note}")
+    for message in profile_errors:
+        print(f"  [失败] {message}", file=sys.stderr)
+    for path, reason in unknown:
+        print(f"  [跳过] {path}: 无法识别机身（{reason}）", file=sys.stderr)
+    return 1 if profile_errors else 0
 
 
 def write_channels_csv(rows: list[dict], path: str | Path) -> Path:
@@ -386,6 +501,7 @@ def _scanner(args):
 
 
 def cmd_organize(args) -> int:
+    from ..domain.organize import UNKNOWN_DEVICE
     from ..services.organize_service import OrganizeService
 
     roots = _roots(args)
@@ -424,6 +540,12 @@ def cmd_organize(args) -> int:
         if counts.get("stack"):
             print(f"其中叠加成品 {counts['stack']} 个 → "
                   f"targets/<目标>/stacks/<机身>/<组>/（不混入单帧组目录）")
+        unknown_devices = sum(1 for action in plan.actions
+                              if action.device == UNKNOWN_DEVICE)
+        if unknown_devices:
+            print(f"警告：{unknown_devices} 帧无法识别机身（CREATOR/FOCALLEN/TELESCOP/INSTRUME "
+                  f"缺失或未知），将落 targets/<目标>/unknown-device/；"
+                  f"确认后可用 --device 指定，或补 resources/profiles/<id>.yaml。")
         for action in plan.actions:
             print(f"  {action.source}  ->  {action.destination}")
         for action, reason in plan.duplicates:
@@ -451,14 +573,22 @@ def cmd_organize(args) -> int:
 
 
 def _organize_index(args, roots, scanner, source: Path) -> int:
-    """--in-place / --index-only：只入库，不动文件。"""
+    """--in-place / --index-only：只入库，不动文件。
+
+    0.7.2：不给 `--device` 时逐帧读 FITS 头识别机身，按机型分组入库（可选纠偏旧索引）；
+    完全没有任何机型字段的帧按 `--fallback-device` 兜底，有字段但识别不了的帧跳过告警。
+    """
     from ..services.organize_service import OrganizeService
 
     if args.in_place and not roots.under_vault(source):
         print(f"--in-place 要求素材已在 vault 内：{source}", file=sys.stderr)
         return 1
+    if args.profile and not args.device:
+        print("自动识别机身模式下不能用 --profile；请改用 --device 指定单一机身。",
+              file=sys.stderr)
+        return 2
     try:
-        total = scanner.scan_tree(source, recursive=not args.no_recursive)
+        frames = scanner.scan_tree(source, recursive=not args.no_recursive)
     except (FileNotFoundError, RuntimeError) as exc:
         print(f"扫描失败：{exc}", file=sys.stderr)
         return 1
@@ -466,17 +596,38 @@ def _organize_index(args, roots, scanner, source: Path) -> int:
     if not args.yes:
         print(f"数据根: {roots.root}")
         print(f"vault: {roots.vault_root}")
-        print(f"扫描: {source}  扫描帧 {len(total)}  模式: {mode}")
+        device_label = args.device or f"逐帧识别（无机型字段兜底 {args.fallback_device}）"
+        print(f"扫描: {source}  扫描帧 {len(frames)}  模式: {mode}  设备: {device_label}")
         print("\nDRY-RUN：未写数据库；确认后加 --yes 入库。")
         return 0
 
     roots, container = _build_container(args)
+    reports: list[tuple[str, object]] = []
+    headless: list[Path] = []
+    unknown: list[tuple[Path, str]] = []
     try:
-        device = args.device or "seestar-s50"
-        site_id = _ensure_device(container, device, args.profile)
         service = OrganizeService(scanner, roots, indexer=container.import_service)
-        report = service.index(source, device=device, site_id=site_id, timezone=args.tz,
-                               recursive=not args.no_recursive)
+        if args.device:
+            site_id = _ensure_device(container, args.device, args.profile)
+            report = service.index(source, device=args.device, site_id=site_id,
+                                   timezone=args.tz, recursive=not args.no_recursive)
+            reports.append((args.device, report))
+        else:
+            groups, headless, unknown = _split_by_device(frames)
+            if headless:
+                groups.setdefault(args.fallback_device, []).extend(headless)
+            site_id = 1
+            for device in sorted(groups):
+                try:
+                    site_id = _ensure_device(container, device)
+                except FileNotFoundError:
+                    unknown.append((groups[device][0],
+                                    f"缺少设备画像 resources/profiles/{device}.yaml"))
+                    continue
+                report = service.index_files(groups[device], device=device,
+                                             site_id=site_id, timezone=args.tz,
+                                             rehome=True)
+                reports.append((device, report))
     except (FileNotFoundError, RuntimeError, ValueError) as exc:
         container.db.close()
         print(f"入库失败：{exc}", file=sys.stderr)
@@ -485,14 +636,30 @@ def _organize_index(args, roots, scanner, source: Path) -> int:
 
     print(f"数据根: {roots.root}")
     print(f"vault: {roots.vault_root}")
-    print(f"模式: {mode}  设备: {device}")
-    print(f"扫描 {report.scanned} 帧；新入库 {report.new_frames}；重复跳过 {report.duplicate_frames}")
-    if report.stack_frames:
-        print(f"叠加成品 {report.stack_frames} 帧（role=STACK，不计入帧数/有效积分）")
-    print(f"session: {'、'.join(str(x) for x in report.session_ids) or '无'}")
-    print(f"目标: {'、'.join(str(x) for x in report.target_ids) or '无'}")
-    print(f"备注: {report.note}")
-    return 0
+    print(f"模式: {mode}  设备: {args.device or '逐帧识别'}")
+    for device, report in reports:
+        extra = f"  纠偏旧索引 {report.rehomed_frames}" if report.rehomed_frames else ""
+        print(f"机身 {device}: 扫描 {report.scanned} 帧；新入库 {report.new_frames}；"
+              f"重复跳过 {report.duplicate_frames}{extra}")
+    if headless:
+        print(f"无机型字段的帧 {len(headless)} 个：按 --fallback-device "
+              f"{args.fallback_device} 入库")
+    print(f"扫描 {sum(r.scanned for _, r in reports)} 帧；"
+          f"新入库 {sum(r.new_frames for _, r in reports)}；"
+          f"重复跳过 {sum(r.duplicate_frames for _, r in reports)}")
+    stacks = sum(r.stack_frames for _, r in reports)
+    if stacks:
+        print(f"叠加成品 {stacks} 帧（role=STACK，不计入帧数/有效积分）")
+    rehomed = sum(r.rehomed_frames for _, r in reports)
+    if rehomed:
+        print(f"纠正旧索引 {rehomed} 帧：按 FITS 头迁到对应机身的 session")
+    session_ids = sorted({sid for _, r in reports for sid in r.session_ids})
+    target_ids = sorted({tid for _, r in reports for tid in r.target_ids})
+    print(f"session: {'、'.join(str(x) for x in session_ids) or '无'}")
+    print(f"目标: {'、'.join(str(x) for x in target_ids) or '无'}")
+    for path, reason in unknown:
+        print(f"  [跳过] {path}: 无法识别机身（{reason}）", file=sys.stderr)
+    return 1 if (unknown and not reports) else 0
 
 
 def _ensure_device(container, device: str, profile_path: str | None = None) -> int:
@@ -1298,8 +1465,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     imp = sub.add_parser("import", parents=[common], help="递归导入素材（可附外部筛片清单）")
     imp.add_argument("--dir", required=True, help="素材根目录（递归扫描）")
-    imp.add_argument("--device", default="seestar-s50")
-    imp.add_argument("--profile", default=None, help="设备画像 YAML 路径")
+    imp.add_argument("--device", default=None,
+                     help="强制单一机身 id；缺省逐帧读 FITS 头识别（S50/S50 Pro/S30/S30 Pro）")
+    imp.add_argument("--fallback-device", default="seestar-s50",
+                     help="头里没有任何机型字段时的兜底机身 id（默认 seestar-s50）")
+    imp.add_argument("--profile", default=None, help="设备画像 YAML 路径（仅 --device 模式）")
     imp.add_argument("--catalog", nargs="+", default=[], help="星表 id（缺省全部）")
     imp.add_argument("--verdict", default=None,
                      help="外部筛片清单：PI SubframeSelector CSV / AstroStack CSV")
@@ -1316,8 +1486,10 @@ def build_parser() -> argparse.ArgumentParser:
     organize = sub.add_parser("organize", parents=[common],
                               help="按目标/夜/机身落位（默认 dry-run，只在 vault 内整理）")
     organize.add_argument("--dir", required=True, help="待整理素材根目录")
-    organize.add_argument("--device", default=None, help="机身 id（缺省读 FITS 头；入库时缺省 seestar-s50）")
-    organize.add_argument("--profile", default=None, help="设备画像 YAML（index 模式播种设备用）")
+    organize.add_argument("--device", default=None, help="机身 id（缺省读 FITS 头识别；入库同样逐帧识别）")
+    organize.add_argument("--fallback-device", default="seestar-s50",
+                          help="头里没有任何机型字段时的兜底机身 id（默认 seestar-s50）")
+    organize.add_argument("--profile", default=None, help="设备画像 YAML（index 模式 --device 时用）")
     organize.add_argument("--tz", default=None, help="时区（缺省按本地）")
     organize.add_argument("--no-recursive", action="store_true", help="只扫描第一层")
     organize.add_argument("--yes", action="store_true", help="确认执行（真移动文件或真入库）")

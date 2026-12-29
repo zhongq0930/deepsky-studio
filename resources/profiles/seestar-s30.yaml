@@ -1,0 +1,25 @@
+# Seestar S30（老机）设备画像（0.7.2 新增，未来兼容）
+# 用户当前素材库没有老 S30 实测样本；参数取自《Seestar设备识别指南》：
+# FOCALLEN=150、1080×1920、像元尺度 3.99″/px。识别逻辑已按 FOCALLEN=150 / CREATOR 收录，
+# 首次实拍后请按真机 FITS 头复核本文件。
+id: seestar-s30
+display_name: ZWO Seestar S30
+mount_type: ALTAZ          # 经纬仪（Alt-Az），有场旋
+sensor_type: OSC           # 彩色一体化传感器
+focal_length_mm: 150
+aperture_mm: 30            # f/5
+pixel_size_um: 2.9
+res_x: 1920
+res_y: 1080
+bit_depth: 16
+wide_focal_mm: null
+wide_res_x: null
+wide_res_y: null
+# 校准能力：机内已做暗场，无平场 → 走软件平场/背景建模（同系列口径）
+can_darks: false
+can_flats: false
+can_bias: false
+internal_dark: true
+needs_software_flat: true
+max_sub_exposure_s: 30     # 未实测，保守值
+siril_sensor_preset: null

@@ -1,0 +1,26 @@
+# Seestar S30 Pro 设备画像（0.7.2 新增）
+# 光学/分辨率参数来自 2026-12-29 实测 FITS 主头（CREATOR='ZWO Seestar S30 Pro'、
+# FOCALLEN=160、NAXIS1×NAXIS2=2160×3840）；其余能力沿用同系列口径，实测后再改本文件。
+# 注意：S30 Pro 与 S50 Pro 的分辨率、GAIN、BAYERPAT 完全相同，只能靠 CREATOR/FOCALLEN/TELESCOP 区分。
+id: seestar-s30p
+display_name: ZWO Seestar S30 Pro
+mount_type: ALTAZ          # 经纬仪（Alt-Az），有场旋
+sensor_type: OSC           # 彩色一体化传感器
+focal_length_mm: 160
+aperture_mm: 30            # f/5.3
+pixel_size_um: 2.9
+res_x: 3840
+res_y: 2160
+bit_depth: 16
+wide_focal_mm: null
+wide_res_x: null
+wide_res_y: null
+# 校准能力：机内已做暗场，无平场 → 走软件平场/背景建模（同系列口径）
+can_darks: false
+can_flats: false
+can_bias: false
+internal_dark: true
+needs_software_flat: true
+max_sub_exposure_s: 30     # 未实测到长曝光上限，先取保守值，实测后改本文件
+# Siril SPCC 内置预设未收录该机型；不填值，避免猜错传感器
+siril_sensor_preset: null

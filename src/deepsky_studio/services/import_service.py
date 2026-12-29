@@ -45,6 +45,7 @@ class ImportResult:
     accepted_frames: int = 0
     rejected_frames: int = 0
     stack_frames: int = 0
+    rehomed_frames: int = 0
     created_sessions: int = 0
     reused_sessions: int = 0
     matched_slots: int = 0
@@ -77,7 +78,8 @@ class ImportService:
                     verdict_path: str | Path | None = None,
                     recursive: bool = True,
                     timezone: str | None = None,
-                    progress=None, cancel=None) -> ImportResult:
+                    progress=None, cancel=None,
+                    rehome: bool = False) -> ImportResult:
         root = Path(source_dir)
         if not root.exists():
             raise FileNotFoundError(f"素材目录不存在：{root}")
@@ -87,7 +89,7 @@ class ImportService:
         return self.import_files(
             files, device_id, site_id=site_id, source_dir=root,
             verdict_path=verdict_path, timezone=timezone,
-            progress=progress, cancel=cancel,
+            progress=progress, cancel=cancel, rehome=rehome,
         )
 
     def import_files(self, paths, device_id: str,
@@ -95,12 +97,17 @@ class ImportService:
                      source_dir: str | Path | None = None,
                      verdict_path: str | Path | None = None,
                      timezone: str | None = None,
-                     progress=None, cancel=None) -> ImportResult:
+                     progress=None, cancel=None,
+                     rehome: bool = False) -> ImportResult:
         """逐帧入库：读一帧、写一帧，内存不随帧数线性上涨（0.5.2）。
 
         - `file_path` 已在库中：复用库里的哈希/尺寸，不读像素、不重算哈希；
         - 其余帧走 `FrameReader.read()`（默认只回元数据，不回像素数组）；
         - GUI「整理后只入库本批落位文件」也走这里，不再全库重扫。
+
+        0.7.2：`rehome=True` 时，库内已有帧若所属 session 的机身与本次按
+        FITS 头识别的 `device_id` 不一致，就迁到该机身的 session（用于纠正
+        0.7.1 及以前按单一 `--device` 入库、把 S50/S50 Pro 混成一台的旧数据）。
         """
         files = [Path(p) for p in paths]
         files = [p for p in files if p.is_file() and p.suffix.lower() in _FITS_SUFFIXES]
@@ -119,6 +126,7 @@ class ImportService:
         reused_ids: set[int] = set()
         touched_sessions: set[int] = set()
         touched_targets: set[int] = set()
+        rehomed_from: set[int] = set()
         unlisted = 0
         total = len(files)
         processed = 0
@@ -137,8 +145,17 @@ class ImportService:
                     result.accepted_frames += 1
                 else:
                     result.rejected_frames += 1
-                touched_sessions.add(int(existing["session_id"]))
-                reused_ids.add(int(existing["session_id"]))
+                old_session = int(existing["session_id"])
+                touched_sessions.add(old_session)
+                reused_ids.add(old_session)
+                if rehome:
+                    new_session = self._rehome(
+                        existing, device_id, root, site_id,
+                        session_cache, created_ids, reused_ids)
+                    if new_session is not None:
+                        result.rehomed_frames += 1
+                        touched_sessions.add(new_session)
+                        rehomed_from.add(old_session)
                 emit(progress, "index", index, total, fp, "已入库（复用已有记录）")
                 continue
 
@@ -219,6 +236,14 @@ class ImportService:
                     if manifest is not None:
                         self._frames.set_verdict(duplicate["id"], status, reason)
                     touched_sessions.add(int(duplicate["session_id"]))
+                    if rehome:
+                        new_session = self._rehome(
+                            duplicate, device_id, root, site_id,
+                            session_cache, created_ids, reused_ids)
+                        if new_session is not None:
+                            result.rehomed_frames += 1
+                            touched_sessions.add(new_session)
+                            rehomed_from.add(int(duplicate["session_id"]))
             else:
                 result.new_frames += 1
             if fd.frame_type == FRAME_TYPE_STACK:
@@ -241,6 +266,11 @@ class ImportService:
                 touched_targets.add(int(row["target_id"]))
                 if self._match_plan_slot(row, effective_h):
                     result.matched_slots += 1
+
+        # 0.7.2：机身纠偏后，旧 session 若已无帧就清掉（仍有帧则保留）。
+        for old_id in sorted(rehomed_from):
+            if self._sessions.delete_if_empty(old_id):
+                touched_sessions.discard(old_id)
 
         for target_id in sorted(touched_targets):
             self._refresh_target(target_id)
@@ -373,6 +403,36 @@ class ImportService:
             self._frames.set_verdict(
                 int(row["id"]), "ACCEPTED" if accepted else "EXTERNAL_REJECTED", reason)
         return accepted, unlisted
+
+    def _rehome(self, row: dict, device_id: str | None, root: Path,
+                site_id: int | None, session_cache: dict[tuple, int],
+                created_ids: set[int], reused_ids: set[int]) -> int | None:
+        """0.7.2：把已入库帧迁到按 FITS 头识别出的机身 session。
+
+        只改 `frame.session_id` 与 session 汇总，不动文件、不改筛片结论。
+        返回新 session_id；无需迁移（机身已一致/缺信息）时返回 None。
+        """
+        if not device_id or row.get("session_id") is None:
+            return None
+        current_id = int(row["session_id"])
+        session = self._sessions.get(current_id)
+        if session is None or int(session["target_id"] or 0) == 0:
+            return None
+        if str(session["device_profile_id"] or "") == device_id:
+            return None
+        filter_name = str(session["filter"] or "UNKNOWN")
+        exposure = float(session["sub_exposure_s"] or 0.0)
+        key = (int(session["target_id"]), device_id, session["night_date"],
+               filter_name, round(exposure, 3))
+        new_id = session_cache.get(key)
+        if new_id is None:
+            new_id, created = self._ensure_session(
+                root, int(session["target_id"]), device_id, site_id,
+                session["night_date"], filter_name, exposure, None)
+            session_cache[key] = new_id
+            (created_ids if created else reused_ids).add(new_id)
+        self._frames.set_session(int(row["id"]), new_id)
+        return new_id
 
     def _refresh_session(self, session_id: int, note: str | None) -> float:
         frames = [f for f in self._frames.list_by_session(session_id)

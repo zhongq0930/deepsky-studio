@@ -31,6 +31,11 @@ class ScannedFrame:
     date_obs: str | None = None
     object_name: str | None = None
     frame_type: str = FRAME_TYPE_LIGHT   # 'LIGHT'（单帧）或 'STACK'（叠加成品）
+    # 0.7.2：机身识别证据（由 adapters/imaging 填入，domain 只读）。
+    # device_source 为命中的判据字段（CREATOR/FOCALLEN/TELESCOP/INSTRUME）；
+    # device_evidence 为头里机型字段摘要，None 表示头里完全没有机型字段。
+    device_source: str | None = None
+    device_evidence: str | None = None
 
     @property
     def is_stack(self) -> bool:

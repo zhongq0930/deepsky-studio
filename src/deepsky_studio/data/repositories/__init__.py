@@ -614,6 +614,17 @@ class SessionRepo:
             conn.execute("DELETE FROM frame WHERE session_id=?", (session_id,))
             conn.execute("DELETE FROM session WHERE id=?", (session_id,))
 
+    def delete_if_empty(self, session_id: int) -> bool:
+        """0.7.2：机身纠偏后清掉已无帧的空 session；仍有帧则不动。"""
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM frame WHERE session_id=?", (session_id,)
+            ).fetchone()
+            if int(row["n"] or 0) > 0:
+                return False
+            conn.execute("DELETE FROM session WHERE id=?", (session_id,))
+            return True
+
     def update_qc_summary(self, session_id: int, accepted: int, rejected: int,
                           effective_h: float, median_fwhm: float | None,
                           rejection_rate: float) -> None:
@@ -713,6 +724,11 @@ class FrameRepo:
                 "UPDATE frame SET qc_status=?, reject_reason=? WHERE id=?",
                 (status, reason, frame_id),
             )
+
+    def set_session(self, frame_id: int, session_id: int) -> None:
+        """0.7.2：把帧迁到另一个 session（按 FITS 头纠正旧数据里混在一起的机身）。"""
+        with self._db.transaction() as conn:
+            conn.execute("UPDATE frame SET session_id=? WHERE id=?", (session_id, frame_id))
 
     def update_import_meta(self, frame_id: int, target_id: int | None,
                            panel: str | None, vault_path: str | None = None,

@@ -14,6 +14,7 @@
 | 0.5.0 | 第十二期：主链路收敛 | `9e5d577`（提交信息已 amend 为 `release: 0.5.0`） |
 | 0.7.0 | 云盘入库链路（M1/M2/M4） | 本次提交 |
 | 0.7.1 | 修复：整理时叠加成品混在单帧里 | 本次提交 |
+| 0.7.2 | 修复：S50/S50 Pro 机身混并 | 本次提交 |
 
 ## 0.7.0 (2026-12-26)
 
@@ -82,6 +83,67 @@
 - 新增云盘迁移、`deepsky cloud` 数据根与缺依赖提示、`staging-refresh` 手动搬动对账、
   `seestar-ingest` 落点与状态登记、`screen export` 列契约/删除帧过滤、`pi-subframe --all`
   的 CSV/vault/旧 manifest 三种输入；全量 `pytest`：284 passed（未装 PySide6 时 GUI 目录跳过）。
+
+## 0.7.2 (2026-12-29)
+
+### 修复（S50 与 S50 Pro 被归成同一台机身）
+
+用户反馈：「这是 s50 跟 s50p 的真实文件，你的代码把 50 跟 50p 混在一起了」。
+用三台真机 FITS 主头复现后确认，问题不在分辨率，而在两条链路：
+
+1. **识别口径错**：`HeaderScanner` 只看 `INSTRUME`/`TELESCOP` 的原始字符串。老 S50 有
+   `INSTRUME='Seestar S50'`，碰巧归一成 `seestar-s50`；S50 Pro / S30 Pro **没有
+   `INSTRUME` 字段**，于是回落到带序列号的 `TELESCOP`，分别得到
+   `s50-pro_698546af` / `s30-pro_2b592aed`——既不稳定（同型号换一台就换目录），
+   也不对应任何设备画像。`CREATOR`、`FOCALLEN` 从未被读取，`NAXIS1×NAXIS2`
+   只分代际（S50 Pro 与 S30 Pro 都是 2160×3840），不能用来区分。
+2. **入库强制单一机身**：`deepsky import --device` 默认 `seestar-s50`，
+   `organize --in-place/--index-only` 也写死 `args.device or "seestar-s50"`。
+   混放素材（用户 M31 的 `seestar-s50` 目录里同时有老 S50 与 S50 Pro）入库后
+   所有 session 的 `device_profile_id` 都是 `seestar-s50`，`group` / `screen` /
+   `pi-subframe` 的批次键（目标+夜+机身+滤镜）随之混批，SFS 的 FWHM/像元尺度
+   基准直接错掉。
+
+- 新增 `domain/device` 机身识别（纯函数）：判据顺序
+  `CREATOR` → `FOCALLEN` → `TELESCOP`（去序列号的机型前缀）→ `INSTRUME`，
+  三台真机分别得到 `seestar-s50` / `seestar-s50p` / `seestar-s30p`（老 S30 预留
+  `seestar-s30`）。**分辨率与 GAIN 明确不参与判机型**：S50 Pro 与 S30 Pro 在
+  2160×3840 / g200 上完全相同，且分辨率会被 binning 改变。
+- `ScannedFrame` 新增 `device_source`（命中判据）与 `device_evidence`（头里的机型证据）；
+  `adapters/imaging.HeaderScanner` 改用该识别函数。Seestar 头但型号未收录时
+  不猜，落 `unknown-device` 并在 `organize` dry-run 打印告警；非 Seestar 机身
+  保留旧的 `INSTRUME/TELESCOP/CAMERA/DEVICE` 归一行为。
+- 新增设备画像 `resources/profiles/seestar-s50p.yaml`、`seestar-s30p.yaml`、
+  `seestar-s30.yaml`（光学参数取自实测 FITS 头；能力字段沿用同系列口径，
+  `siril_sensor_preset` 未收录时留空）。`deepsky verify` 一并检查这三个文件。
+- `deepsky import` 缺省改为**逐帧读 FITS 头识别**并按机身分组入库；`--device`
+  仍可强制单一机身。头里完全没有机型字段（老固件/裁剪件）时按
+  `--fallback-device`（默认 `seestar-s50`）兜底，并在输出里说明。
+- `deepsky organize --in-place/--index-only` 同样改为逐机身分组入库；
+  新增 `--fallback-device`。
+- 旧索引纠偏：自动识别模式重跑 `import` 时，库内已有帧若 session 机身与头识别
+  结果不一致，会迁到正确机身的 session（`frame.session_id` 改写，筛片结论与
+  有效积分保留），旧 session 清空后自动删除。输出「纠正旧索引 N 帧」。
+- 版本升到 `0.7.2`（SemVer，patch：命令与目录约定不变，只修识别与入库行为）。
+
+### 已经混在一起的旧数据怎么纠正
+
+1. 物理分流（不删文件、可回滚）：`deepsky organize --dir <vault>/targets` 先看计划
+   （混放帧会被规划到 `targets/<目标>/seestar-s50p|seestar-s30p/...`），确认后加 `--yes`。
+2. 库纠正：`deepsky import --dir <vault>/targets`（**不要**再加 `--device seestar-s50`）。
+   同哈希帧不会重复入库，只会按 FITS 头把 session 迁到正确机身；旧空 session 自动清理。
+3. 之后 `deepsky screen export` 的 `device` 列、`group`/`pi-subframe` 批次键即按真实机身隔离。
+4. 若某帧头里确实没有机型字段，会按 `--fallback-device` 兜底或跳过告警；需要时用
+   `--device <id>` 强制，或按 `resources/profiles/seestar-s50.yaml` 补一份画像。
+
+### 测试
+
+- 新增回归（真实头字段）：三机 `CREATOR` 精确映射、`FOCALLEN`/`TELESCOP`/`INSTRUME`
+  兜底、S50 Pro 与 S30 Pro 同分辨率/同 Gain 仍可区分、只给分辨率/Gain 判为未知、
+  未知 Seestar 型号不猜、非 Seestar 头保留旧 id；扫描落位三个 `<机身>` 层级；
+  CLI 自动入库分三个 session、旧库强制合并后重导入逐帧纠偏并清理空 session、
+  未知型号跳过告警、organize 计划/执行分三个机身目录。
+- 全量 `pytest`：317 passed（本 Linux 沙箱未装 PySide6，`tests/unit/gui` 整目录跳过）。
 
 ## 0.7.1 (2026-12-26)
 
