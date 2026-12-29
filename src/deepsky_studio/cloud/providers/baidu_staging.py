@@ -149,6 +149,12 @@ def _depth(path: str, root: str) -> int:
     return 10 ** 6 if rel is None else (rel.count("/") if rel else 0)
 
 
+def _rel_depth(path: str, root: str) -> int:
+    """相对 root 的层级（root 本身为 0，直接子项为 1）。"""
+    rel = rel_path(path, root)
+    return 10 ** 6 if rel is None else (rel.count("/") + 1 if rel else 0)
+
+
 def _basename(path: str) -> str:
     return posixpath.basename(norm_path(path))
 
@@ -161,12 +167,17 @@ def _md5_file(path: str) -> str:
     return h.hexdigest()
 
 
-def _trash_item(item: dict, root: str) -> dict:
-    """把 item 安排到 root/_dedupe_trash 下，保留相对目录并加 fs_id 防重名。"""
+def _trash_item(item: dict, root: str, trash_root: str | None = None) -> dict:
+    """把 item 安排到 `<trash_root>/_dedupe_trash` 下，保留相对 root 的目录。
+
+    trash_root 缺省等于 root；staging-scan 扫描的是 `<target>/待下载`，
+    但回收目录必须落在 `<target>/_dedupe_trash`（与文档、README 一致），
+    因此调用方显式把 target 传进来。
+    """
     rel = rel_path(item["path"], root)
     if rel is None:
         rel = _basename(item["path"])
-    return _trash_item_rel(item, root, rel)
+    return _trash_item_rel(item, trash_root or root, rel)
 
 
 def _trash_item_rel(item: dict, root: str, rel: str) -> dict:
@@ -469,7 +480,7 @@ class StagingService:
                 fixed += 1
         return fixed, sum(1 for f in files if not f["md5"])
 
-    def _dedupe_plan(self, files: list, root: str) -> list:
+    def _dedupe_plan(self, files: list, root: str, trash_root: str | None = None) -> list:
         groups = defaultdict(list)
         for f in files:
             if f.get("md5"):
@@ -480,7 +491,7 @@ class StagingService:
                 continue
             group.sort(key=lambda x: (_depth(x["path"], root), x["path"]))
             for dup in group[1:]:
-                plan.append(_trash_item(dup, root))
+                plan.append(_trash_item(dup, root, trash_root))
         return plan
 
     def _identical_trees(self, items: list, root: str, files=None) -> list:
@@ -518,6 +529,71 @@ class StagingService:
     def _ensure_dirs(self, items: list) -> None:
         for dest in sorted({it["dest"] for it in items}, key=lambda p: (p.count("/"), p)):
             self.backend.ensure_dir(dest)
+
+    def prune_empty_dirs(self, root: str, min_depth: int = 2) -> int:
+        """删除 root 下因搬走文件而变空的目录，返回删除数量。
+
+        - `min_depth` 是相对 root 的层级：默认 2，保留 model 一级目录
+          （`待下载/S50P`、`已下载/S50P` 是约定占位，不能删）。
+        - 只删确认空的目录；删除后用 delete_batch 的确认结果递减父目录子项数，
+          逐层向上清理，root 自身永不删除。
+        - 云端列举失败时静默返回 0，不影响主流程。
+        """
+        root = norm_path(root)
+        if root == "/":
+            return 0
+        try:
+            items = self.backend.list_tree(root) or []
+        except Exception:
+            return 0
+
+        dirs, children = {}, defaultdict(int)
+        for it in items:
+            p = norm_path(it.get("path") or "")
+            rel = rel_path(p, root)
+            if not p or p == root or rel is None or not rel:
+                continue
+            if int(it.get("isdir") or 0) == 1:
+                dirs[p] = int(it.get("fs_id") or 0)
+        for it in items:
+            p = norm_path(it.get("path") or "")
+            if not p or p == root:
+                continue
+            parent = posixpath.dirname(p)
+            if parent in dirs:
+                children[parent] += 1
+
+        leaves = [p for p in dirs
+                  if children.get(p, 0) == 0 and _rel_depth(p, root) >= min_depth]
+        leaves.sort(key=lambda p: (p.count("/"), p), reverse=True)
+        removed = 0
+        while leaves:
+            batch, leaves = leaves[:50], leaves[50:]
+            body = [{"path": p, "fs_id": dirs[p], "size": 0, "md5": ""}
+                    for p in batch if p in dirs]
+            if not body:
+                continue
+            try:
+                confirmed, _ = self.backend.delete_batch(body)
+            except Exception as e:
+                print(f"[staging] 清理空目录失败 {root}: {str(e)[:160]}")
+                continue
+            for it in confirmed:
+                p = norm_path(it.get("path") or "")
+                if p not in dirs:
+                    continue
+                dirs.pop(p, None)
+                removed += 1
+                parent = posixpath.dirname(p)
+                if parent in dirs:
+                    children[parent] -= 1
+                    if (children[parent] <= 0
+                            and _rel_depth(parent, root) >= min_depth
+                            and parent not in leaves):
+                        leaves.append(parent)
+        if removed:
+            print(f"[staging] 已清理空目录 {removed} 个：{root}")
+        return removed
 
     # ---------------- init ----------------
 
@@ -649,7 +725,7 @@ class StagingService:
         files = self._files(pending, tree)
         fixed, no_md5 = self._fill_md5(files)
         identical = self._identical_trees(tree, pending, files)
-        plan = self._dedupe_plan(files, pending)
+        plan = self._dedupe_plan(files, pending, trash_root=target)
 
         print(f"[staging-scan] target={target}  待下载={pending}")
         print(f"[staging-scan] 扫描到文件 {len(files)} 个（本次补齐 md5 {fixed} 个，仍缺 md5 {no_md5} 个）")
@@ -681,7 +757,7 @@ class StagingService:
             )
 
         if plan:
-            self.backend.ensure_dir(join_path(pending, TRASH_DIRNAME))
+            self.backend.ensure_dir(join_path(target, TRASH_DIRNAME))
             self._ensure_dirs(plan)
             confirmed, failed = self.backend.move_batch(plan)
             for it in confirmed:
@@ -691,12 +767,15 @@ class StagingService:
                 )
                 self.store.journal("dedupe-trash", target, it["target_path"],
                                    it["fs_id"], f"from={it['path']}")
-            print(f"[staging-scan] 已移动 {len(confirmed)} 个重复文件到 {pending}/{TRASH_DIRNAME}"
+            print(f"[staging-scan] 已移动 {len(confirmed)} 个重复文件到 {target}/{TRASH_DIRNAME}"
                   f"，失败 {len(failed)} 个")
             for it, reason in failed:
                 print(f"  FAILED {it['path']}: {reason}")
         else:
             confirmed, failed = [], []
+        if confirmed:
+            self.prune_empty_dirs(pending)
+            self.prune_empty_dirs(join_path(target, TRASH_DIRNAME))
         print("[staging-scan] 完成；可继续用 staging-match 匹配本地下载目录\n")
         return {"files": files, "plan": plan, "identical": identical,
                 "no_md5": no_md5, "confirmed": confirmed, "failed": failed,
@@ -784,7 +863,7 @@ class StagingService:
             if hit:
                 if _same_content(hit, {"size": size, "md5": md5}):
                     item = _trash_item({"path": row["cloud_path"], "fs_id": row["fs_id"],
-                                        "size": size, "md5": md5}, pending)
+                                        "size": size, "md5": md5}, pending, target)
                     matched.append({"row": row, "local_path": lp, "action": "trash",
                                     "item": item, "local_size": size, "local_md5": md5})
                 else:
@@ -857,6 +936,10 @@ class StagingService:
               f"{len(trash)} 个，失败 {len(failed)} 个")
         for it, reason in failed:
             print(f"  FAILED {it['path']}: {reason}")
+        if matched:
+            self.prune_empty_dirs(pending)
+            self.prune_empty_dirs(downloaded)
+            self.prune_empty_dirs(join_path(target, TRASH_DIRNAME))
         print("[staging-match] 本地确认无误后运行 staging-confirm 删除云端已下载副本\n")
         return {"rows": rows, "matched": matched, "conflicts": conflicts,
                 "moved": moved_n, "failed": failed, "hashed": hashed,
@@ -866,6 +949,7 @@ class StagingService:
 
     def confirm_delete(self, target: str, dry_run: bool = False) -> dict:
         target = norm_path(target)
+        downloaded = self.store.target_info(target)["downloaded_dir"]
         rows = [r for r in self.store.list_files(target, [STATUS_DOWNLOADED])
                 if r["status"] == STATUS_DOWNLOADED]
         missing, changed, ready, no_local, blocked = [], [], [], [], []
@@ -960,6 +1044,8 @@ class StagingService:
               f"失败 {len(failed)} 个")
         for it, reason in failed:
             print(f"  FAILED {it['path']}: {reason}")
+        if deleted:
+            self.prune_empty_dirs(downloaded)
         print("[staging-confirm] 已删记录保留云端文件，不会自动删除\n")
         return {"ready": ready, "missing": missing, "changed": changed,
                 "no_local": no_local, "already": already, "blocked": blocked,
@@ -1016,7 +1102,13 @@ class StagingService:
                 payload = {"fs_id": f["fs_id"], "size": f["size"], "status": status}
                 if f["md5"]:
                     payload["md5"] = f["md5"]
-                self.store.upsert_file(target, f["path"], **payload)
+                if old is not None:
+                    # 已有记录（含 fs_id 变化、被 size+md5 认回的）按 id 更新，
+                    # 避免同一文件在状态库里留下新旧两行。
+                    payload["cloud_path"] = f["path"]
+                    self.store.update_file(old["id"], **payload)
+                else:
+                    seen.add(int(self.store.upsert_file(target, f["path"], **payload)))
 
         if not dry_run:
             self.store.ensure_target(target)

@@ -660,6 +660,19 @@ class BaiduMergePlanTest(unittest.TestCase):
         self.assertEqual(rows[1]["target_path"], "/t/new/x.bin")
         self.assertEqual(rows[1]["source_path"], "/s/new/x.bin")
 
+    def test_empty_source_dirs_do_not_create_target_shells(self):
+        self.trees["/s"] = [
+            self._dir("/s/empty", 10),
+            self._dir("/s/keep", 11),
+            self._file("/s/keep/x.bin", 12, 3, "x"),
+        ]
+        self.trees["/t"] = []
+        text, rows = self._run()
+        self.assertEqual([r["action"] for r in rows], ["MKDIR", "MOVE"])
+        self.assertEqual(rows[0]["relative_path"], "keep")
+        self.assertNotIn("empty", [r["relative_path"] for r in rows])
+        self.assertIn("跳过 1 个不含文件的空目录", text)
+
     def test_conflict_default_skip_and_rename(self):
         self.trees["/s"] = [self._file("/s/d/a.bin", 11, 5, "aaa")]
         self.trees["/t"] = [self._file("/t/d/a.bin", 21, 5, "bbb")]

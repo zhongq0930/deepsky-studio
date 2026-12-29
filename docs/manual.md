@@ -157,6 +157,11 @@ deepsky site ingest --screening 筛片结果.csv    # 8) 只标记判废，不�
   `/seestar/待下载/{S50P,S30P}` 与 `/seestar/已下载/{S50P,S30P}`。
 - 合并完成后自动把文件登记进 `staging.db`（状态「待下载」），`staging-status`
   的数量与云端一致；之后手动搬动文件，跑一次 `staging-refresh` 就能同步状态。
+- 0.7.3 起，`seestar-ingest` 不创建只含空目录的目标结构，`staging-scan` /
+  `staging-match` / `staging-confirm` 会清掉因搬走文件而变空的子目录
+  （保留 `待下载/<型号>`、`已下载/<型号>` 一级目录）；去重回收统一写到
+  `/seestar/_dedupe_trash`，不再写到 `待下载/_dedupe_trash`。
+  网盘里只留素材与 `_dedupe_trash`，工具状态仍只在 `<数据根>/cloud/<网盘>/`。
 - `staging-match` 只按 size+md5 匹配后把云端文件移到「已下载」；
   `staging-confirm` 会删除云端「已下载」副本，链路里不需要，确认本地备份后再用。
 - `staging-init` 是 pan-cleaner 的初始化语义（首次会把状态目录之外的文件移入「已下载」），

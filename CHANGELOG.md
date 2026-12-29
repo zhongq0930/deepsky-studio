@@ -15,6 +15,45 @@
 | 0.7.0 | 云盘入库链路（M1/M2/M4） | 本次提交 |
 | 0.7.1 | 修复：整理时叠加成品混在单帧里 | 本次提交 |
 | 0.7.2 | 修复：S50/S50 Pro 机身混并 | 本次提交 |
+| 0.7.3 | 修复：云盘整理残留空目录 / 回收目录错位 | 本次提交 |
+
+## 0.7.3 (2026-12-30)
+
+### 修复（云盘整理会在网盘目录里留下垃圾）
+
+用户反馈：「你在整理网盘时，会产生垃圾文件，看看为什么」。
+用本地文件系统模拟网盘，构造带型号的转存目录、内容重复副本、非 FITS 文件、
+空目录和已存在的 `待下载/S50P`，跑 `seestar-ingest` → `staging-scan` 复现后确认：
+
+- **空目录**：`merge-plan` 为 source 里的每个目录都写 `MKDIR`，包括不含任何文件的
+  空目录；`merge-apply` 照单创建，于是 `/seestar/待下载/S50P/<空目录>` 被留下。
+  `staging-scan` 把重复文件搬去回收目录后，`待下载/<型号>/<子目录>` 也会变空但无人清理。
+  这是 pan-cleaner 原实现就有的行为，迁移后落点从 `/seestar/<型号>` 变成
+  `/seestar/待下载/<型号>`，空目录更显眼。
+- **回收目录错位**：`staging-scan` / `staging-match` 以 `待下载` 为 root 计算回收路径，
+  实际写到 `/seestar/待下载/_dedupe_trash/...`，与 README、模块文档和用户约定
+  `/seestar/_dedupe_trash` 不一致。pan-cleaner 在 target 为项目目录时就存在同样的
+  root 混用，迁移到 `/seestar` 后矛盾暴露。
+- **未发现**：`.part`/`.tmp`/`.download` 临时文件、`-wal`/`-shm`、`.env`、计划 CSV、
+  `staging.db`、隐藏标记文件都没有写进网盘目录；它们都在 `<数据根>/cloud/baidu/`。
+  非 FITS 文件和重复副本属于用户素材，按设计随目录搬运 / 由去重进回收目录，不删。
+- `merge-plan` 只为 MOVE/RENAME 的祖先目录写 `MKDIR`，空目录不再在 target 建壳。
+- 新增 `StagingService.prune_empty_dirs(root, min_depth=2)`：搬走文件/删除文件后，
+  由深到浅删除变空的子目录；保留 `待下载/<型号>`、`已下载/<型号>` 一级占位，
+  以及 `_dedupe_trash` 根。
+- `staging-scan` / `staging-match` / `staging-confirm` / `seestar-ingest` 结束前调用
+  空目录清理；回收目录统一写到 `<target>/_dedupe_trash`。
+- 修正 `staging-refresh` 首次对账把新登记文件误报「云端未找到」的问题
+  （新记录 id 未计入已见集合）；已有记录按 id 更新，避免同一文件留下新旧两行。
+- 版本升到 `0.7.3`（SemVer，patch：命令与目录约定不变，只修整理后的残留物）。
+
+### 测试
+
+- 新增回归：空 source 目录不产生 target `MKDIR`；`staging-scan` 回收目录在 target 根
+  且清空 `待下载/<型号>/<空子目录>`；`staging-match` / `staging-confirm` 清空空目录；
+  端到端 `seestar-ingest` + `staging-scan` 后断言网盘里没有空目录、没有
+  `待下载/_dedupe_trash`、没有 `.part/.tmp/.download/.csv/.env/数据库`。
+- 全量 `pytest`：322 passed（本 Linux 沙箱未装 PySide6，`tests/unit/gui` 整目录跳过）。
 
 ## 0.7.0 (2026-12-26)
 

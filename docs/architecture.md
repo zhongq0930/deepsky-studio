@@ -63,6 +63,9 @@ screen_input.csv + screen_groups.csv ──► PI/AstroStack ──► 筛片结
 `staging.db` 状态机（沿用 pan-cleaner，不改语义）：
 `待下载 → 已下载 → 已确认删除`；本地文件缺失记 `已删`；去重回收记 `已去重`。
 `staging-refresh` 只按云端实际位置改路径/状态，云端找不到的记录只报告、不改判。
+0.7.3 起，去重回收目录固定在 `<target>/_dedupe_trash`（`/seestar/_dedupe_trash`），
+不再落在 `<target>/待下载/_dedupe_trash`；搬走文件后清空空子目录，
+但保留 `待下载/<型号>`、`已下载/<型号>` 一级占位。
 
 ## 产物结构
 

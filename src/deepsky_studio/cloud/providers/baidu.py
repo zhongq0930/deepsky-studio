@@ -1504,6 +1504,25 @@ def cmd_merge_plan(args):
 
         # target 独有的文件/目录：合并方向是 source → target，保留不动，不写计划行
 
+    # 只创建「有文件要搬进去」的目录：source 里的空目录（或只含空子目录的树）
+    # 不写 MKDIR，避免在 target 留下空目录（seestar-ingest 的 待下载 尤其明显）。
+    needed_dirs = set()
+    for r in rows:
+        if r["action"] not in ("MOVE", "RENAME"):
+            continue
+        parts = r["relative_path"].split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            needed_dirs.add("/".join(parts[:i]))
+    kept_rows, skipped_empty = [], 0
+    for r in rows:
+        if r["action"] == "MKDIR" and r["relative_path"] not in needed_dirs:
+            skipped_empty += 1
+            continue
+        kept_rows.append(r)
+    rows = kept_rows
+    if skipped_empty:
+        print(f"[merge-plan] 跳过 {skipped_empty} 个不含文件的空目录（不创建空壳）")
+
     out = Path(getattr(args, "out", None) or MERGE_PLAN_FILE)
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", newline="", encoding="utf-8-sig") as fp:
@@ -2272,6 +2291,9 @@ def cmd_seestar_ingest(args):
     svc = _staging_service()
     try:
         svc.refresh_status(root)
+        # 合并/清理后清掉待下载、已下载里变空的子目录（型号一级目录保留）。
+        svc.prune_empty_dirs(staging.join_path(root, staging.PENDING_DIRNAME))
+        svc.prune_empty_dirs(staging.join_path(root, staging.DOWNLOADED_DIRNAME))
     finally:
         svc.close()
 

@@ -23,6 +23,9 @@ class _KeepOpenService:
     def refresh_status(self, *args, **kwargs):
         return self.inner.refresh_status(*args, **kwargs)
 
+    def prune_empty_dirs(self, *args, **kwargs):
+        return self.inner.prune_empty_dirs(*args, **kwargs)
+
     def close(self):
         pass
 
@@ -115,6 +118,160 @@ class SeestarIngestTest(unittest.TestCase):
             target="/seestar", root=None, dry_run=True, on_conflict="rename"))
         self.assertIn("/seestar/12-4-3paradox_S50P/sub/a.fit", self.remote.items)
         self.assertEqual(self.store.list_files("/seestar"), [])
+
+
+class SeestarIngestRealMergeTest(unittest.TestCase):
+    """真实 merge-plan/apply + staging 服务，跑完后断言网盘目录没有多余文件。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.remote = FakeRemote()
+        self.remote.add_dir("/seestar")
+        self.remote.add_dir("/seestar/待下载/S50P")
+        self.remote.add_file("/seestar/待下载/S50P/existing.fit", b"D" * 400)
+        self.remote.add_dir("/seestar/已下载/S50P")
+        self.remote.add_file("/seestar/已下载/S50P/old.fit", b"E" * 500)
+        # 带型号的转存目录：内容重复副本、非 FITS 文件、空目录
+        self.remote.add_file("/seestar/12-4-3paradox_S50P/sub/a.fit", b"A" * 100)
+        self.remote.add_file("/seestar/12-4-3paradox_S50P/sub/a_copy.fit", b"A" * 100)
+        self.remote.add_file("/seestar/12-4-3paradox_S50P/sub/notes.txt", b"not fits")
+        self.remote.add_dir("/seestar/12-4-3paradox_S50P/empty_leftover")
+        self.remote.add_file("/seestar/15-3-4Paradox_S30P/2024/b.fit", b"B" * 200)
+        self.remote.add_file("/seestar/15-3-4Paradox_S30P/b_dup.fit", b"B" * 200)
+        self.remote.add_file("/seestar/misc/unknown.fit", b"C" * 300)
+
+        self.data = self.dir / "cloud" / "baidu"
+        self.data.mkdir(parents=True)
+        self._saved = (baidu.DATA, baidu.ENV_FILE, baidu.TOKEN_FILE, baidu.DB_FILE,
+                       baidu.JOURNAL_FILE, baidu.FAILED_FILE, baidu.MERGE_PLAN_FILE,
+                       baidu.SEESTAR_AUDIT_FILE, staging.STAGING_DB_FILE,
+                       baidu._authorized_paths)
+        baidu.DATA = self.data
+        baidu.ENV_FILE = self.data / ".env"
+        baidu.TOKEN_FILE = self.data / ".tokens.json"
+        baidu.DB_FILE = self.data / "index.db"
+        baidu.JOURNAL_FILE = self.data / "apply_done.jsonl"
+        baidu.FAILED_FILE = self.data / "apply_failed.csv"
+        baidu.MERGE_PLAN_FILE = self.data / "merge_plan.csv"
+        baidu.SEESTAR_AUDIT_FILE = self.data / "seestar_ingest_audit.jsonl"
+        staging.configure(self.data)
+        self.store = staging.StagingStore(staging.STAGING_DB_FILE)
+        self.svc = staging.StagingService(self.remote, self.store)
+
+        self.patches = [
+            mock.patch.object(baidu, "_authorized_paths", lambda: []),
+            mock.patch.object(baidu, "_request", self._fake_request),
+            mock.patch.object(baidu, "_ensure_dir", self.remote.ensure_dir),
+            mock.patch.object(baidu, "_list_tree", self.remote.list_tree),
+            mock.patch.object(baidu, "_listall", self._fake_listall),
+            mock.patch.object(baidu, "_filemetas", self.remote.filemetas),
+            mock.patch.object(baidu, "_filemanager", self._fake_filemanager),
+            mock.patch.object(baidu, "_confirm_merge_moves", self._fake_confirm_moves),
+            mock.patch.object(baidu, "_confirm_applied", self._fake_confirm_applied),
+            mock.patch.object(baidu.time, "sleep", lambda *_: None),
+            mock.patch.object(baidu, "_staging_service",
+                              lambda dry_run=False: _KeepOpenService(self.svc)),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in reversed(self.patches):
+            patch.stop()
+        (baidu.DATA, baidu.ENV_FILE, baidu.TOKEN_FILE, baidu.DB_FILE,
+         baidu.JOURNAL_FILE, baidu.FAILED_FILE, baidu.MERGE_PLAN_FILE,
+         baidu.SEESTAR_AUDIT_FILE, staging.STAGING_DB_FILE,
+         baidu._authorized_paths) = self._saved
+        self.svc.close()
+        self.tmp.cleanup()
+
+    def _children(self, path):
+        path = staging.norm_path(path)
+        return [v for p, v in self.remote.items.items()
+                if posixpath.dirname(p) == path]
+
+    def _fake_request(self, method, url, **kwargs):
+        params = kwargs.get("params") or {}
+        if params.get("method") == "list":
+            return {"list": self._children(params["dir"])}
+        raise AssertionError((method, url, kwargs))
+
+    def _fake_listall(self, path, start=0, limit=1000):
+        path = staging.norm_path(path)
+        if path not in self.remote.items and path != "/":
+            raise RuntimeError(f"not found: {path}")
+        return {"list": self._children(path), "has_more": 0}
+
+    def _fake_filemanager(self, opera, filelist, ondup=None):
+        if opera == "move":
+            return self.remote.move_batch(filelist)
+        if opera == "delete":
+            return self.remote.delete_batch(filelist)
+        raise AssertionError(opera)
+
+    def _fake_confirm_moves(self, items, waits=(0,)):
+        confirmed = [it for it in items if it["target_path"] in self.remote.items]
+        return confirmed, [it for it in items if it not in confirmed]
+
+    def _fake_confirm_applied(self, opera, items, trash_roots, waits=(0,)):
+        if opera == "delete":
+            gone = [it for it in items
+                    if staging.norm_path(it["path"]) not in self.remote.items]
+            return gone, [it for it in items if it not in gone]
+        return [], list(items)
+
+    def test_ingest_and_dedupe_leave_no_junk_in_netdisk(self):
+        baidu.cmd_seestar_ingest(Namespace(
+            target="/seestar", root=None, dry_run=False, on_conflict="rename"))
+        self.svc.scan_pending("/seestar")
+
+        # 1) 型号一级目录保留，空的子目录（empty_leftover / 2024）不留下
+        self.assertIn("/seestar/待下载/S50P", self.remote.items)
+        self.assertIn("/seestar/待下载/S30P", self.remote.items)
+        self.assertNotIn("/seestar/待下载/S50P/empty_leftover", self.remote.items)
+        self.assertNotIn("/seestar/待下载/S30P/2024", self.remote.items)
+
+        # 2) 去重回收目录在 target 根，不在 待下载 里
+        self.assertFalse(any("/待下载/_dedupe_trash" in p for p in self.remote.items))
+        trash = [p for p, v in self.remote.items.items()
+                 if "/_dedupe_trash/" in p and int(v.get("isdir") or 0) == 0]
+        self.assertEqual(len(trash), 2)
+        self.assertTrue(all(p.startswith("/seestar/_dedupe_trash/") for p in trash))
+
+        # 3) 待下载下除型号一级目录外，没有空目录
+        for path, item in self.remote.items.items():
+            if int(item.get("isdir") or 0) != 1:
+                continue
+            if not path.startswith("/seestar/待下载/"):
+                continue
+            if staging._rel_depth(path, "/seestar/待下载") < 2:
+                continue
+            self.assertTrue(self._children(path), f"空目录未清理: {path}")
+
+        # 4) 网盘根下没有工具状态/临时/计划文件，只有素材、待下载、已下载和回收目录
+        allowed = {"/seestar/待下载", "/seestar/已下载", "/seestar/_dedupe_trash"}
+        for path, item in self.remote.items.items():
+            if path == "/seestar":
+                continue
+            rel = staging.rel_path(path, "/seestar") or ""
+            if int(item.get("isdir") or 0) == 1:
+                top = "/seestar/" + rel.split("/")[0]
+                self.assertIn(top, allowed | {"/seestar/misc"})
+                continue
+            self.assertNotIn(path, allowed)
+            self.assertGreater(int(item.get("size") or 0), 0, f"零字节占位: {path}")
+            name = posixpath.basename(path).lower()
+            self.assertFalse(name.endswith((".part", ".tmp", ".download", ".csv")))
+            self.assertNotIn(name, {".env", "staging.db", "index.db"})
+
+        # 5) 非 FITS 文件仍随素材一起搬运（设计内，不按扩展名丢弃）
+        self.assertIn("/seestar/待下载/S50P/sub/notes.txt", self.remote.items)
+        # 6) 无法识别型号的目录原样保留
+        self.assertIn("/seestar/misc/unknown.fit", self.remote.items)
+        # 7) 状态登记成功，数据根只放工具状态
+        self.assertTrue((self.data / "staging.db").is_file())
+        self.assertTrue(list(self.data.glob("seestar_ingest_plan_*.csv")))
 
 
 if __name__ == "__main__":

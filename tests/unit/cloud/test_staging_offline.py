@@ -246,6 +246,21 @@ class ScanTest(StagingTestBase):
         self.assertEqual(len(result["identical"]), 1)
         self.assertEqual(len(result["confirmed"]), 2)   # 两个重复文件都进回收目录
 
+    def test_trash_goes_to_target_root_and_empty_dirs_are_pruned(self):
+        self.remote.add_file(self.pending + "/S30P/2024/b.fit", b"B")
+        self.remote.add_file(self.pending + "/S30P/b_dup.fit", b"B")
+        self.svc.scan_pending(self.target)
+
+        trashed = [p for p, v in self.remote.items.items()
+                   if "/_dedupe_trash/" in p and int(v.get("isdir") or 0) == 0]
+        self.assertEqual(len(trashed), 1)
+        self.assertTrue(trashed[0].startswith(self.target + "/_dedupe_trash/"))
+        self.assertFalse(any("/待下载/_dedupe_trash" in p for p in self.remote.items))
+
+        # 重复文件搬走后，空的 2024 目录应清理；型号一级目录保留
+        self.assertNotIn(self.pending + "/S30P/2024", self.remote.items)
+        self.assertIn(self.pending + "/S30P", self.remote.items)
+
 
 class MatchTest(StagingTestBase):
     def test_match_dry_run_then_move_and_idempotent(self):
@@ -297,6 +312,17 @@ class MatchTest(StagingTestBase):
         result, _ = self.run_quiet(self.svc.match_local, self.target, [str(local.parent)])
         self.assertEqual(result["matched"], [])
 
+    def test_match_prunes_empty_pending_subdir(self):
+        self.remote.add_file(self.pending + "/S50P/sub/p.jpg", b"PHOTO")
+        local = self.dir / "downloads" / "p.jpg"
+        local.parent.mkdir(parents=True)
+        local.write_bytes(b"PHOTO")
+        self.svc.match_local(self.target, [str(local.parent)])
+
+        self.assertIn(self.downloaded + "/S50P/sub/p.jpg", self.remote.items)
+        self.assertNotIn(self.pending + "/S50P/sub", self.remote.items)
+        self.assertIn(self.pending + "/S50P", self.remote.items)
+
 
 class ConfirmTest(StagingTestBase):
     def _seed_downloaded(self, name, data, local_path):
@@ -345,6 +371,16 @@ class ConfirmTest(StagingTestBase):
         self.assertEqual(len(result["changed"]), 1)
         self.assertIn(path, self.remote.items)
         self.assertEqual(self.statuses()[path], staging.STATUS_DOWNLOADED)
+
+    def test_confirm_prunes_empty_downloaded_subdir(self):
+        good = self.dir / "downloads" / "good.jpg"
+        good.parent.mkdir(parents=True)
+        good.write_bytes(b"GOOD")
+        self._seed_downloaded("S50P/sub/good.jpg", b"GOOD", str(good))
+        self.svc.confirm_delete(self.target)
+
+        self.assertNotIn(self.downloaded + "/S50P/sub", self.remote.items)
+        self.assertIn(self.downloaded + "/S50P", self.remote.items)
 
     def test_sync_status_marks_local_deleted_without_touching_cloud(self):
         local = self.dir / "gone.jpg"
@@ -436,6 +472,7 @@ class RefreshTest(StagingTestBase):
         result, out = self.run_quiet(self.svc.refresh_status, self.target)
         self.assertEqual((result["pending"], result["downloaded"]), (1, 1))
         self.assertEqual(result["registered"], 2)
+        self.assertEqual(result["missing"], [])   # 新登记项不能被误报为云端未找到
         st = self.statuses()
         self.assertEqual(st[self.pending + "/S50P/a.fit"], staging.STATUS_PENDING)
         self.assertEqual(st[self.downloaded + "/S50P/b.fit"], staging.STATUS_DOWNLOADED)
