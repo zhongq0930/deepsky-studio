@@ -67,6 +67,11 @@ screen_input.csv + screen_groups.csv ──► PI/AstroStack ──► 筛片结
 不再落在 `<target>/待下载/_dedupe_trash`；搬走文件后清空空子目录，
 但保留 `待下载/<型号>`、`已下载/<型号>` 一级占位。
 
+0.7.4 起，工具状态文件的识别集中在 `cloud/state_files.py`：只认明确的工具文件名/
+扩展名（含回收改名后的 `staging__<md5>.db` 形态），`local` 与 `baidu` 的扫描、判重、
+暂存搬动（`staging-*` / `backup-merge`）都先过滤；数据根与扫描根重叠时
+`cloud local scan` 拒绝执行，`cloud local check` 只读体检回收目录是否混入状态文件。
+
 ## 产物结构
 
 - 落位（单帧）：`targets/<目标>/<机身>/<天文夜>/<组>/<原文件名>`

@@ -16,6 +16,63 @@
 | 0.7.1 | 修复：整理时叠加成品混在单帧里 | 本次提交 |
 | 0.7.2 | 修复：S50/S50 Pro 机身混并 | 本次提交 |
 | 0.7.3 | 修复：云盘整理残留空目录 / 回收目录错位 | 本次提交 |
+| 0.7.4 | 修复：网盘同步把 staging.db 等状态文件当素材搬进回收目录 | 本次提交 |
+
+## 0.7.4 (2026-12-30)
+
+### 修复（工具状态文件被当成素材搬进 `_dedupe_trash`）
+
+用户反馈：「运行云盘同步时，会产生垃圾文件进入回收站。staging.db 文件」。
+用 `local` provider + 本地目录模拟网盘，在 0.7.3 上逐个复现，确认三条成因都存在：
+
+1. **数据根落进扫描范围**：`--data-root D:\BaiduNetdisk\proj\.deepsky-studio` 后执行
+   `deepsky cloud local scan D:\BaiduNetdisk`，`<数据根>/cloud/baidu/staging.db`、
+   `<数据根>/cloud/local/apply_done.jsonl`、`index.db` 都进了索引；与旧数据根里同名
+   同内容的副本（网盘同步拉回 / 改过数据根）触发 size+md5 判重，`plan` 标
+   `DUPLICATE`，`apply --mode move` 把正在使用的 `staging.db` 搬成
+   `D:\BaiduNetdisk\_dedupe_trash\staging__2efc5758.db`。代码写入点：
+   `local.py` 的 `walk()` 只剪 `_dedupe_trash`，`cmd_scan` 不排除数据根。
+2. **pan-cleaner 旧状态文件**：`D:\BaiduNetdisk\pan-cleaner\data\staging.db`、
+   `data\index.db`、`data_backup\index.db`、项目根 `.env` 被新工具当普通素材：`scan`
+   入索引（`data/staging.db` 与 `data_backup/index.db` 同内容 → 一组重复），`apply`
+   搬到 `_dedupe_trash\staging__2efc5758.db` 与 `index__2efc5758.db`。`.env` 只是
+   因为小于默认 1MB 阈值才没进索引（`--min-size` 调小就会进）。
+3. **扫描/匹配/搬运没有排除状态文件**：与数据根无关的目录树里放两份 `staging.db`，
+   `local scan/plan/apply` 直接把它当重复文件搬走；`baidu_staging._files()` 只跳过
+   `_dedupe_trash`，`staging-init` 会把网盘根上的 `/seestar/staging.db` 搬进
+   `/seestar/已下载/` 并登记成素材，`staging-scan` 会把
+   `/seestar/待下载/S50P/staging.db` 登记为「待下载」，同名同内容副本还会进
+   `_dedupe_trash`；`staging-match` 的本地候选（`_local_candidates`）同样不排除状态库。
+
+修复：
+
+- 新增 `src/deepsky_studio/cloud/state_files.py`：只认明确的工具文件名/扩展名
+  （`staging.db`、`index.db`、`library.db` 及 `-wal/-shm/-journal`、
+  `apply_done.jsonl`、`apply_failed.csv`、`dedupe_plan.csv`、`merge_plan.csv`、
+  `seestar_ingest_audit.jsonl`、`seestar_ingest_plan_*.csv`、`.env`、`.tokens.json`），
+  并识别回收改名后的 `<stem>__<md5>[_n]<ext>`。用户素材（`light.db`、`*.fit`、
+  自定义 `*.csv`）不受影响。
+- `cloud local scan`：命中状态文件只计数跳过；**数据根与扫描根重叠时直接拒绝**，
+  提示把 `--data-root` 移出网盘/扫描目录。`cloud local plan` 对旧索引再过滤一次；
+  `cloud local apply` 对手工 plan 里的状态文件一律跳过；`--move-to` 指向数据根也拒绝。
+- `cloud baidu scan` 跳过云端状态文件（`scan_state_skipped` 计数），`baidu plan` 对旧
+  索引过滤，`plan --vs-local` 的本地索引同样排除状态文件。
+- `baidu_staging._files()` / `_local_candidates()` 排除状态文件；`staging-init` /
+  `staging-scan` / `staging-match` 打印跳过数量；`staging-match` 在本地目录与数据根
+  重叠时告警（继续执行，但状态文件已排除）。
+- 新增 `deepsky cloud local check`：只读检查数据根/扫描根是否重叠、回收目录是否混入
+  过状态文件，并给出可执行的恢复示例
+  （`move "<回收文件>" "<数据根>/cloud/<网盘>/staging.db"`）；`cloud local scan` 结束时
+  也会自动报告。工具**不会**自动移动或删除回收目录里的内容。
+
+### 测试
+
+- 新增 `tests/unit/cloud/test_state_files.py`（16 个用例）：构造含 `staging.db` /
+  `index.db-wal` / `.env` / `apply_done.jsonl` 的目录树，断言不入索引、不写进 plan、
+  `apply` 不搬运、回收目录只有用户素材；数据根在扫描根内部或扫描根在数据根内部都
+  拒绝 scan；手工 plan 里的状态文件被跳过；`local check` 报告污染且不动文件；
+  staging 的 init/scan/match 不搬动、不登记、不判重网盘与本地状态文件。
+- 全量 `pytest`：338 passed（本 Linux 沙箱未装 PySide6，`tests/unit/gui` 整目录跳过）。
 
 ## 0.7.3 (2026-12-30)
 

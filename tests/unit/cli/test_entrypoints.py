@@ -119,4 +119,4 @@ def test_core_dependencies_do_not_require_requests():
 
 
 def test_version_is_0_7_3():
-    assert __version__ == "0.7.3"
+    assert __version__ == "0.7.4"

@@ -33,6 +33,7 @@ from datetime import datetime
 from urllib.parse import urlencode, parse_qs, urlsplit
 
 from ..errors import CloudDependencyError, require_module
+from ..state_files import is_state_file
 
 from . import baidu_staging as staging
 
@@ -496,7 +497,7 @@ def cmd_scan(args):
     scan_id = datetime.now().strftime("%Y%m%d%H%M%S")
 
     print(f"[scan] root={root}  分页={limit}  scan_id={scan_id}")
-    seen, files, dirs, skipped_trash, skipped_nopath = 0, 0, 0, 0, 0
+    seen, files, dirs, skipped_trash, skipped_nopath, skipped_state = 0, 0, 0, 0, 0, 0
     start = 0
     batch_no = 0
 
@@ -515,6 +516,10 @@ def cmd_scan(args):
                     continue
                 if _is_trash(path, trash_roots):   # 回收目录不入索引，否则下次 plan 会把正本当重复
                     skipped_trash += 1
+                    continue
+                if is_state_file(path.rsplit("/", 1)[-1]):
+                    # 工具状态文件被同步客户端传到网盘时，不能当成素材参与判重（0.7.4）
+                    skipped_state += 1
                     continue
                 is_dir = 1 if it.get("isdir") == 1 else 0
                 size = int(it.get("size", 0) or 0)
@@ -589,9 +594,11 @@ def cmd_scan(args):
     _set_meta(con, "scan_file_count", files)
     _set_meta(con, "scan_dir_count", dirs)
     _set_meta(con, "scan_trash_skipped", skipped_trash)
+    _set_meta(con, "scan_state_skipped", skipped_state)
     con.close()
     print(f"[scan 完成] 接口返回 {seen} 项，入索引 {files + dirs} 项"
           f"（文件 {files}，目录 {dirs}）；忽略回收目录 {skipped_trash} 项"
+          + (f"，忽略工具状态文件 {skipped_state} 项" if skipped_state else "")
           + (f"，无路径 {skipped_nopath} 项" if skipped_nopath else ""))
     print(f"[scan 完成] scan_id={scan_id}，写入 {DB_FILE}")
     if seen == 0:
@@ -692,6 +699,8 @@ def _load_local_index(db_path, min_size, excluded):
     for path, size, md5 in rows:
         if not path or not md5 or _local_is_trash(path):
             continue
+        if is_state_file(path.replace("\\", "/").rsplit("/", 1)[-1]):
+            continue
         if _local_norm(path) in excluded:
             continue
         index.setdefault((int(size), md5), []).append(path)
@@ -729,7 +738,12 @@ def cmd_plan(args):
     cur.execute("SELECT path, fs_id, size, md5, mtime FROM files WHERE is_dir=0 AND size>=?", (min_size,))
     # 双保险：旧索引里若已混入回收目录内容，同样忽略
     rows = [r for r in cur.fetchall() if not _is_trash(r[0], trash_roots)]
+    state_rows = [r for r in rows if is_state_file(r[0].rsplit("/", 1)[-1])]
+    rows = [r for r in rows if not is_state_file(r[0].rsplit("/", 1)[-1])]
     con.close()
+    if state_rows:
+        print(f"[plan] 已从索引排除工具状态文件 {len(state_rows)} 个"
+              "（index.db / staging.db / 计划 CSV / .env 等）")
 
     sizes = Counter(r[2] for r in rows)
     no_md5 = [r for r in rows if not (r[3] or "")]

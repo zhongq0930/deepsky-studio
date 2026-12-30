@@ -162,6 +162,12 @@ deepsky site ingest --screening 筛片结果.csv    # 8) 只标记判废，不�
   （保留 `待下载/<型号>`、`已下载/<型号>` 一级目录）；去重回收统一写到
   `/seestar/_dedupe_trash`，不再写到 `待下载/_dedupe_trash`。
   网盘里只留素材与 `_dedupe_trash`，工具状态仍只在 `<数据根>/cloud/<网盘>/`。
+- 0.7.4 起，工具自身状态文件（`index.db`、`staging.db`、计划 CSV、`.env` 等）不参与
+  扫描、判重与搬运（规则见 `src/deepsky_studio/cloud/state_files.py`，只认明确的
+  工具文件名，不误伤用户素材）；`--data-root` 与扫描根/网盘同步目录重叠时
+  `cloud local scan` 直接拒绝，请把数据根放到扫描范围之外。
+  回收目录里若已混入 `staging.db`，用 `deepsky cloud local check` 查看（只读，
+  输出恢复命令，不会自动移动或删除任何文件）。
 - `staging-match` 只按 size+md5 匹配后把云端文件移到「已下载」；
   `staging-confirm` 会删除云端「已下载」副本，链路里不需要，确认本地备份后再用。
 - `staging-init` 是 pan-cleaner 的初始化语义（首次会把状态目录之外的文件移入「已下载」），

@@ -31,6 +31,8 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from ..state_files import is_state_file
+
 PENDING_DIRNAME = "待下载"
 DOWNLOADED_DIRNAME = "已下载"
 TRASH_DIRNAME = "_dedupe_trash"
@@ -165,6 +167,12 @@ def _md5_file(path: str) -> str:
         for block in iter(lambda: fp.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def _local_overlaps(a, b) -> bool:
+    """两个本地路径是否相同或互相嵌套（用于数据根与下载目录的重叠告警）。"""
+    pa, pb = Path(a).resolve(), Path(b).resolve()
+    return pa == pb or pa.is_relative_to(pb) or pb.is_relative_to(pa)
 
 
 def _trash_item(item: dict, root: str, trash_root: str | None = None) -> dict:
@@ -450,12 +458,17 @@ class StagingService:
 
     def _files(self, root: str, items=None) -> list:
         items = self._safe_list(root) if items is None else items
-        out = []
+        out, skipped = [], []
         for it in items:
             if int(it.get("isdir") or 0) == 1:
                 continue
             p = norm_path(it.get("path") or "")
             if not p or _is_trash(p):
+                continue
+            if is_state_file(_basename(p)):
+                # 工具自身状态文件（staging.db / index.db / .env / 计划 CSV）
+                # 被同步客户端传到网盘时，不能当成素材参与搬动与判重（0.7.4）
+                skipped.append(p)
                 continue
             out.append({
                 "path": p,
@@ -463,6 +476,9 @@ class StagingService:
                 "size": int(it.get("size") or 0),
                 "md5": it.get("md5") or "",
             })
+        if skipped:
+            names = ", ".join(_basename(p) for p in skipped[:5])
+            print(f"[staging] 跳过工具状态文件 {len(skipped)} 个（不当作素材）：{names}")
         return out
 
     def _fill_md5(self, files: list) -> tuple:
@@ -793,6 +809,8 @@ class StagingService:
             for dirpath, dirnames, filenames in os.walk(root):
                 dirnames[:] = [n for n in dirnames if n != TRASH_DIRNAME]
                 for name in filenames:
+                    if is_state_file(name):   # 本地状态库不参与匹配（0.7.4）
+                        continue
                     p = os.path.join(dirpath, name)
                     try:
                         st = os.stat(p)
@@ -810,6 +828,12 @@ class StagingService:
         target = norm_path(target)
         info = self.store.target_info(target)
         pending, downloaded = info["pending_dir"], info["downloaded_dir"]
+        data_dir = Path(STAGING_DB_FILE).resolve().parent
+        for d in local_dirs:
+            root = Path(d).expanduser()
+            if _local_overlaps(root, data_dir):
+                print(f"[staging-match] ⚠ 本地目录 {root} 与工具数据目录 {data_dir} 重叠；"
+                      "已排除工具状态文件，建议把 --data-root 移出下载/同步目录")
         rows = [r for r in self.store.list_files(target, [STATUS_PENDING]) if r["status"] == STATUS_PENDING]
         pending_files = self._files(pending)
         remote_by_path = {f["path"]: f for f in pending_files}
@@ -952,6 +976,11 @@ class StagingService:
         downloaded = self.store.target_info(target)["downloaded_dir"]
         rows = [r for r in self.store.list_files(target, [STATUS_DOWNLOADED])
                 if r["status"] == STATUS_DOWNLOADED]
+        state_rows = [r for r in rows if is_state_file(_basename(r["cloud_path"]))]
+        if state_rows:
+            # 旧版本可能把状态文件登记成「已下载」：确认删除时也不能删云端状态库（0.7.4）
+            print(f"[staging-confirm] 跳过工具状态文件 {len(state_rows)} 个（不删除云端）")
+            rows = [r for r in rows if not is_state_file(_basename(r["cloud_path"]))]
         missing, changed, ready, no_local, blocked = [], [], [], [], []
         for r in rows:
             if not r["local_path"]:

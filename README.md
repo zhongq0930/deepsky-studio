@@ -58,6 +58,10 @@ deepsky site ingest --screening 结果.csv  # 8) 只标记判废，不删除判�
 - 0.7.3 起，`seestar-ingest` / `staging-scan` / `staging-match` / `staging-confirm`
   不再在网盘留下空目录或零字节占位；去重回收统一放 `/seestar/_dedupe_trash`
   （不再放到 `待下载/_dedupe_trash`）。工具状态仍只在 `<数据根>/cloud/<网盘>/`。
+- 0.7.4 起，扫描/判重/搬运统一排除工具状态文件（`index.db`、`staging.db`、计划 CSV、
+  `.env` 等，规则见 `src/deepsky_studio/cloud/state_files.py`）；`--data-root` 落在
+  网盘同步目录或扫描根内部时 `cloud local scan` 直接拒绝。回收目录里若已混入
+  `staging.db`，用 `deepsky cloud local check` 查看（只报告 + 恢复命令，不自动搬动）。
 - 手动在网盘里搬动文件后执行 `deepsky cloud baidu staging-refresh` 对账；
   `staging-status` 只读，`staging-confirm` 会删除云端「已下载」副本（链路不需要）。
 - 网盘数据在 `<数据根>/cloud/<网盘>/`（`index.db`、`staging.db`、计划 CSV、`.env`）。
@@ -182,7 +186,7 @@ PI 筛片参数全部在 `resources/pi/subframe_defaults.yaml`，PJSR API 与 PI
 - [静态站点：部署 / CSV 契约 / 隐私边界](docs/site.md)
 - [离线星历说明](resources/ephemeris/README.md)
 
-当前版本 **0.7.3**。
+当前版本 **0.7.4**。
 
 ## 开发
 

@@ -7,6 +7,10 @@ local.py —— 本地磁盘文件去重 Provider（deepsky cloud）
   scan  递归扫描本地目录，计算文件 md5 写入本地 SQLite
   plan  基于本地索引生成去重计划 CSV（只生成报告，不动文件）
   apply 读 plan CSV，把重复文件移动到回收目录（软删除）或直接删除
+  check 只读体检：数据根/扫描根是否重叠、回收目录里是否混入工具状态文件
+
+工具状态文件（index.db / staging.db / 计划 CSV / .env 等，见 cloud/state_files.py）
+不参与扫描、判重和搬运；数据根必须放在扫描范围之外，否则 scan 直接拒绝。
 
 与网盘 Provider 的差异：
   - 无需 auth/init，纯本地操作
@@ -26,6 +30,8 @@ import os, sys, csv, json, time, sqlite3, hashlib, shutil, argparse
 from pathlib import Path
 from collections import defaultdict
 from datetime import datetime
+
+from ..state_files import find_state_files, is_state_file, is_state_path, strip_trash_suffix
 
 def _default_data_dir() -> Path:
     """默认数据目录：<数据根>/cloud/local（CLI 会用 --data-root 覆盖）。"""
@@ -112,6 +118,67 @@ def _path_has_prefix(path: str, prefix: str) -> bool:
     return p == a or p.startswith(a + "/")
 
 
+def _overlaps(a: str | Path, b: str | Path) -> bool:
+    """两个目录是否相同或互相嵌套（任一方向包含即算重叠）。"""
+    pa, pb = Path(a).resolve(), Path(b).resolve()
+    return pa == pb or pa.is_relative_to(pb) or pb.is_relative_to(pa)
+
+
+def _data_root() -> Path:
+    """工具数据根（DATA 是 <数据根>/cloud/<网盘>，这里回退到真正的数据根）。"""
+    data = Path(DATA).resolve()
+    if data.name in ("local", "baidu", "115") and data.parent.name == "cloud":
+        return data.parent.parent
+    return data
+
+
+def _check_roots_outside_data(roots: list[str]) -> None:
+    """数据根落在扫描根内部（或扫描根落在数据根内部）时拒绝扫描。
+
+    状态文件（index.db / staging.db / 计划 CSV / .env）一旦进入索引，就会被
+    size+md5 判重逻辑当成普通文件，重复时搬进 `_dedupe_trash`（0.7.4 修复）。
+    """
+    data = _data_root()
+    for root in roots:
+        if _overlaps(root, data):
+            raise SystemExit(
+                f"[ERROR] 扫描根 {root} 与工具数据根 {data} 重叠\n"
+                "[ERROR] 数据根不能放在被扫描目录（含网盘同步目录）内部："
+                "否则 index.db / staging.db / 计划 CSV / .env 会被当成普通文件参与去重，"
+                "重复时会被搬进 _dedupe_trash。\n"
+                "[ERROR] 请把 --data-root 指到扫描范围之外（例如 D:\\deepsky-data），再重跑 scan；"
+                "已混入回收目录的状态文件可用 `deepsky cloud local check` 查看恢复提示"
+            )
+
+
+def _trash_state_files(roots: list[str]) -> list[Path]:
+    found: list[Path] = []
+    for root in roots:
+        trash = Path(root) / TRASH_DIRNAME
+        if trash.is_dir():
+            found.extend(find_state_files(trash))
+    return found
+
+
+def _report_trash_state_files(roots: list[str], limit: int = 5) -> list[Path]:
+    """只报告回收目录里的工具状态文件，并给出恢复提示；不动任何文件。"""
+    found = _trash_state_files(roots)
+    if not found:
+        return []
+    print(f"[检查] ⚠ 回收目录里发现工具状态文件 {len(found)} 个（疑似历史版本误判为重复文件）：")
+    for p in found[:limit]:
+        print(f"    {p}")
+    if len(found) > limit:
+        print(f"    ... 其余 {len(found) - limit} 个省略")
+    example = found[0]
+    restored = strip_trash_suffix(example.name)
+    target = _data_root() / "cloud" / "<网盘>" / restored
+    print("[检查] 工具不会自动移动/删除回收目录里的内容；确认后请手动搬回数据根，例如：")
+    print(f'    move "{example}" "{target}"')
+    print("[检查] 若同名文件仍在数据根使用中，先备份再替换；-wal/-shm 旁路文件需成对恢复。\n")
+    return found
+
+
 def _scan_roots_meta() -> list:
     """读取 scan 记录的多根目录；兼容旧版本只有单个 scan_root 的索引。"""
     raw = _get_meta("scan_roots")
@@ -147,6 +214,7 @@ def cmd_scan(args):
         if root not in roots:
             roots.append(root)
     min_size = args.min_size
+    _check_roots_outside_data(roots)
 
     con = db()
     # 只清理本次扫描根下的旧索引；多个下载目录可以累积在同一个库里
@@ -164,7 +232,7 @@ def cmd_scan(args):
     cur = con.cursor()
 
     print(f"[scan] roots={roots}  最小文件={min_size} 字节（小于此值不参与去重）")
-    total, hashed, skipped, errors = 0, 0, 0, 0
+    total, hashed, skipped, errors, state_skipped = 0, 0, 0, 0, 0
     t0 = time.time()
 
     def walk(root):
@@ -179,6 +247,9 @@ def cmd_scan(args):
             for name in filenames:
                 total += 1
                 p = os.path.join(dirpath, name)
+                if is_state_file(name):   # 工具状态文件不参与判重（0.7.4）
+                    state_skipped += 1
+                    continue
                 try:
                     st = os.stat(p)
                 except OSError as e:
@@ -214,9 +285,11 @@ def cmd_scan(args):
     _set_meta(con, "scan_root", roots[0])   # 兼容旧逻辑：默认回收目录仍取第一个根
     _set_meta(con, "scan_finished_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     con.close()
-    print(f"[scan 完成] 共 {total} 个文件，参与去重 {hashed}，跳过 {skipped}，错误 {errors}，"
-          f"用时 {time.time() - t0:.0f}s")
+    print(f"[scan 完成] 共 {total} 个文件，参与去重 {hashed}，跳过 {skipped}，错误 {errors}"
+          + (f"，忽略工具状态文件 {state_skipped}" if state_skipped else "")
+          + f"，用时 {time.time() - t0:.0f}s")
     print(f"[scan 完成] 扫描根 {roots}，索引 → {DB_FILE}\n")
+    _report_trash_state_files(roots)
 
 
 # --------------------------------------------------------------------------- #
@@ -248,11 +321,19 @@ def cmd_plan(args):
     roots = _scan_roots_meta()
     if roots:
         print(f"[plan] 扫描根: {', '.join(roots)}")
+        if any(_overlaps(r, _data_root()) for r in roots):
+            print(f"[plan] ⚠ 数据根 {_data_root()} 位于扫描根内部；"
+                  "状态文件已排除，但建议把 --data-root 移到网盘/扫描目录之外")
 
     con = db()
     rows = con.execute("SELECT path, size, md5, mtime FROM files WHERE size>=?", (min_size,)).fetchall()
     con.close()
     rows = [r for r in rows if not _is_trash(r[0])]   # 双保险：忽略回收目录内容
+    state_rows = [r for r in rows if is_state_path(r[0])]
+    rows = [r for r in rows if not is_state_path(r[0])]   # 双保险：工具状态文件不参与判重
+    if state_rows:
+        print(f"[plan] 已从索引排除工具状态文件 {len(state_rows)} 个（index.db / staging.db / "
+              "计划 CSV / .env 等）")
 
     # 两段判重：先按大小分组，再在同大小里按 md5 分组
     by_size: dict[int, list] = defaultdict(list)
@@ -411,6 +492,20 @@ def cmd_apply(args):
         "mtime": float(r["mtime"] or 0),
     } for r in dups]
 
+    # 手工编辑过的旧 plan 可能包含工具状态文件：一律不动（0.7.4）
+    state_items = [it for it in items if is_state_path(it["path"])]
+    if state_items:
+        print(f"[apply] 跳过工具状态文件 {len(state_items)} 个（不搬运/不删除）：")
+        for it in state_items[:5]:
+            print(f"    {it['path']}")
+        if len(state_items) > 5:
+            print(f"    ... 其余 {len(state_items) - 5} 个省略")
+        print("[apply] 需要清理请先关掉工具，人工确认后处理；工具不自动动这些文件")
+        items = [it for it in items if not is_state_path(it["path"])]
+    if not items:
+        print("[apply] 计划里没有需要处理的用户文件，退出。")
+        return
+
     done = _load_done()
     pending = [it for it in items if it["path"] not in done]
 
@@ -418,6 +513,11 @@ def cmd_apply(args):
         trash_dir_arg = args.move_to
         scan_roots = _scan_roots_meta()
         fallback_trash = os.path.join(str(Path(plan_path).resolve().parent.parent), TRASH_DIRNAME)
+        if trash_dir_arg and _overlaps(trash_dir_arg, _data_root()):
+            raise SystemExit(
+                f"[ERROR] 回收目录 {trash_dir_arg} 与工具数据根 {_data_root()} 重叠\n"
+                "[ERROR] 回收目录不能放进数据根，请换一个普通素材目录或去掉 --move-to"
+            )
         if trash_dir_arg:
             print(f"[apply] 回收目录 = {trash_dir_arg}（文件只是移动，可随时搬回还原）")
         elif scan_roots:
@@ -501,6 +601,32 @@ def cmd_apply(args):
 
 
 # --------------------------------------------------------------------------- #
+# check：只读体检（数据根重叠 / 回收目录里的工具状态文件）
+# --------------------------------------------------------------------------- #
+
+def cmd_check(_args):
+    data = _data_root()
+    roots = _scan_roots_meta()
+    print(f"[check] 数据根: {data}")
+    print(f"[check] 索引: {DB_FILE}")
+    if not roots:
+        print("[check] 还没有扫描记录（先跑 scan）")
+    else:
+        print(f"[check] 扫描根: {', '.join(roots)}")
+        overlap = [r for r in roots if _overlaps(r, data)]
+        if overlap:
+            print("[check] ⚠ 数据根与扫描根重叠，scan 会被拒绝：")
+            for r in overlap:
+                print(f"    {r}  <->  {data}")
+            print("[check] 请把 --data-root 移到扫描范围（含网盘同步目录）之外")
+        else:
+            print("[check] 数据根与扫描根不重叠：OK")
+    if not _report_trash_state_files(roots):
+        print("[check] 回收目录里没有工具状态文件：OK")
+    print("[check] 只读检查，未移动/删除任何文件。\n")
+
+
+# --------------------------------------------------------------------------- #
 # main
 # --------------------------------------------------------------------------- #
 
@@ -548,6 +674,8 @@ def build_parser():
     sp.add_argument("--dry-run", action="store_true",
                     help="只打印，不真正执行")
 
+    sub.add_parser("check", help="只读检查：数据根/扫描根是否重叠、回收目录里是否混入工具状态文件")
+
     return p
 
 
@@ -558,6 +686,7 @@ def main(argv=None):
             "scan":  cmd_scan,
             "plan":  cmd_plan,
             "apply": cmd_apply,
+            "check": cmd_check,
         }[args.cmd](args)
     except KeyboardInterrupt:
         print("\n[interrupted] 已中止；已成功的批次已记录，请查看上方输出")
